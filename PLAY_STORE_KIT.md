@@ -47,14 +47,18 @@ O aplicativo não exige cadastro e não armazena dados de pesquisas ou arquivos 
 
 | Seção no Play Console | O que preencher |
 | :--- | :--- |
+| **Declaração de apps de saúde** | Marcar **"Meu app não tem recursos de saúde"** e salvar. |
+| **SDK Google Mobile Ads (GMA 20.5.0 sunset)** | **Resolvido automaticamente** ao subir o novo `.aab` (`versionCode 21`), que removeu completamente o SDK antigo do AdMob. |
+| **API Level Android 15 / 16 (API 35 e 36)** | **Resolvido automaticamente** pelo novo `.aab` (`compileSdk 36` / `targetSdk 36`). |
+| **Segurança de Dados (removida em 2022)** | Reenviar o formulário marcando: **Coleta dados do usuário?** `Não` • **Compartilha dados com terceiros?** `Não` • **Criptografia em trânsito?** `Sim` (HTTPS obrigatório). A recusa anterior de 2022 ocorreu porque o app antigo continha o SDK AdMob sem declarar coleta de ID de publicidade — agora sem AdMob, o formulário fica 100% consistente com o binário. |
+| **Status de comerciante (DSA)** | Preencher em **Declaração de status de comerciante**: marque *"Fornecido por um comerciante"* se usar os dados empresariais da Tirc Sistemas (CNPJ) ou *"Não é fornecido por um comerciante"* se for uso pessoal sem fins comerciais. |
 | **Política de Privacidade** | `https://tircsis.github.io/agentemg/privacidade.html` |
 | **Apps Governamentais** | Marcar **"Não"** (não é um app oficial do governo). O aviso de não-afiliação e as fontes oficiais já estão destacados tanto na descrição acima quanto dentro do app (aba *Sobre* e `privacidade.html`). |
-| **Segurança de Dados (Data Safety)** | **Coleta dados do usuário?** `Não` • **Compartilha dados com terceiros?** `Não` • **Dados criptografados em trânsito?** `Sim` (HTTPS obrigatório, `usesCleartextTraffic="false"`). |
 | **Anúncios (Ads)** | Marcar **"Não, meu app não contém anúncios"** (a v2.1 removeu SDKs de anúncios). |
 | **Pagamentos / Doações (Pix)** | O cartão de apoio via Pix foi **ocultado automaticamente dentro do app Android** (`User-Agent: InvestigatorMG-Android`), mantendo conformidade total com a política de Pagamentos do Google Play (permanece ativo apenas na versão Web/PC/iPhone). |
 | **Acesso ao App (App Access)** | Marcar **"Todas as funcionalidades estão disponíveis sem restrições"** e informar nas notas ao revisor: *"Todas as ferramentas OSINT, contatos e laboratório forense funcionam livremente sem login. Apenas os atalhos externos para portais institucionais (ex.: SIP, REDS, PCnet) abrem no navegador externo e exigem credencial do servidor público."* |
 | **Público-Alvo e Classificação** | **18+ anos** (ferramenta profissional voltada a maiores de idade; nunca marcar público infantil). |
-| **Ícone e Capturas de Tela** | Utilizar o novo ícone tático em `public/icon-512.png` (escudo geométrico + radar, **sem** brasões oficiais de polícia ou governo, evitando rejeição por Personificação/Impersonation). |
+| **Ícone e Artes da Loja (`play-store/`)** | Subir o pacote completo gerado em `play-store/`: `icon-512x512.png` (`512×512`), `feature-graphic-1024x500.png` (`1024×500`), `phone-01..04` (`1080×1920`) e `tablet-01..02` (`1920×1080`). Todos sem brasões oficiais de polícia ou governo. |
 
 ---
 
