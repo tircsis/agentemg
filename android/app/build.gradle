@@ -7,6 +7,7 @@ def webAppUrl = System.getenv("WEB_APP_URL") ?: "https://tircsis.github.io/agent
 android {
     namespace 'br.com.investigatormg'
     compileSdk 36
+    buildToolsVersion "35.0.0"
 
     defaultConfig {
         applicationId "br.com.investigatormg"
@@ -52,7 +53,8 @@ android {
             }
         }
         debug {
-            applicationIdSuffix ".debug"
+            applicationIdSuffix ".beta"
+            versionNameSuffix "-beta"
         }
     }
 
@@ -63,9 +65,10 @@ android {
 }
 
 dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
     implementation 'androidx.appcompat:appcompat:1.7.0'
-    implementation 'androidx.activity:activity:1.10.1'
+    implementation 'androidx.activity:activity:1.9.3'
     implementation 'androidx.browser:browser:1.8.0'
     implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
-    implementation 'androidx.core:core-splashscreen:1.0.1'
+    implementation 'androidx.webkit:webkit:1.12.1'
 }

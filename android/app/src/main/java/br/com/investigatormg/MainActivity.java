@@ -11,6 +11,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -21,6 +22,7 @@ import android.widget.ProgressBar;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.browser.customtabs.CustomTabColorSchemeParams;
 import androidx.browser.customtabs.CustomTabsIntent;
@@ -28,15 +30,31 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+import androidx.webkit.WebViewAssetLoader;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
+
+    private static final String LOCAL_ASSET_HOST = "appassets.androidplatform.net";
+    private static final String LOCAL_INDEX_URL = "https://" + LOCAL_ASSET_HOST + "/assets/www/index.html";
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
     private ProgressBar progressBar;
     private LinearLayout offlineView;
     private ValueCallback<Uri[]> filePathCallback;
-    private String appHost;
+    private WebViewAssetLoader assetLoader;
+    private String remoteHost;
+    private boolean usingLocalFallback = false;
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     private final ActivityResultLauncher<Intent> fileChooserLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -71,7 +89,12 @@ public class MainActivity extends AppCompatActivity {
         Button retryBtn = findViewById(R.id.btn_retry);
 
         Uri baseUri = Uri.parse(BuildConfig.WEB_APP_URL);
-        appHost = baseUri.getHost() != null ? baseUri.getHost() : "";
+        remoteHost = baseUri.getHost() != null ? baseUri.getHost() : "";
+
+        assetLoader = new WebViewAssetLoader.Builder()
+                .setDomain(LOCAL_ASSET_HOST)
+                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                .build();
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -85,6 +108,16 @@ public class MainActivity extends AppCompatActivity {
         webView.setBackgroundColor(Color.parseColor("#0B1116"));
 
         webView.setWebViewClient(new WebViewClient() {
+            @Nullable
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (LOCAL_ASSET_HOST.equalsIgnoreCase(uri.getHost())) {
+                    return assetLoader.shouldInterceptRequest(uri);
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -96,12 +129,13 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 String host = uri.getHost() != null ? uri.getHost() : "";
-                boolean isSameAppHost = host.equalsIgnoreCase(appHost);
-                if (isSameAppHost) {
+                boolean isInternal = host.equalsIgnoreCase(remoteHost)
+                        || host.equalsIgnoreCase(LOCAL_ASSET_HOST);
+                if (isInternal) {
                     return false;
                 }
 
-                // External police portals, OSINT tools, Google Maps & WhatsApp open in Chrome Custom Tabs
+                // External police portals, OSINT sites, Google Maps & WhatsApp open in Chrome Custom Tabs
                 openCustomTab(uri);
                 return true;
             }
@@ -117,8 +151,13 @@ public class MainActivity extends AppCompatActivity {
                 if (request.isForMainFrame()) {
                     swipeRefresh.setRefreshing(false);
                     progressBar.setVisibility(View.GONE);
-                    offlineView.setVisibility(View.VISIBLE);
-                    webView.setVisibility(View.GONE);
+                    if (!usingLocalFallback) {
+                        usingLocalFallback = true;
+                        webView.loadUrl(LOCAL_INDEX_URL);
+                    } else {
+                        offlineView.setVisibility(View.VISIBLE);
+                        webView.setVisibility(View.GONE);
+                    }
                 }
             }
         });
@@ -157,17 +196,12 @@ public class MainActivity extends AppCompatActivity {
 
         swipeRefresh.setColorSchemeColors(Color.parseColor("#10B981"));
         swipeRefresh.setProgressBackgroundColorSchemeColor(Color.parseColor("#17212B"));
-        swipeRefresh.setOnRefreshListener(() -> {
-            offlineView.setVisibility(View.GONE);
-            webView.setVisibility(View.VISIBLE);
-            webView.reload();
-        });
+        swipeRefresh.setOnRefreshListener(this::loadWebAppSmart);
 
-        // Allow pull-to-refresh only when WebView is scrolled to the very top
         webView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) ->
                 swipeRefresh.setEnabled(scrollY == 0));
 
-        retryBtn.setOnClickListener(v -> loadWebApp());
+        retryBtn.setOnClickListener(v -> loadWebAppSmart());
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
@@ -181,14 +215,61 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        loadWebApp();
+        loadWebAppSmart();
     }
 
-    private void loadWebApp() {
+    /**
+     * Checks if the remote Web App (v2+) is reachable and deployed; if so, loads live OTA from the web
+     * so all future updates arrive without new Play Store AAB uploads. If offline or before the v2 web
+     * deploy is merged, seamlessly loads the embedded v2 bundle from assets/www.
+     */
+    private void loadWebAppSmart() {
         offlineView.setVisibility(View.GONE);
         webView.setVisibility(View.VISIBLE);
         progressBar.setVisibility(View.VISIBLE);
-        webView.loadUrl(BuildConfig.WEB_APP_URL);
+
+        executor.execute(() -> {
+            boolean remoteV2Ready = isRemoteV2Available();
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (remoteV2Ready) {
+                    usingLocalFallback = false;
+                    webView.loadUrl(BuildConfig.WEB_APP_URL);
+                } else {
+                    usingLocalFallback = true;
+                    webView.loadUrl(LOCAL_INDEX_URL);
+                }
+            });
+        });
+    }
+
+    private boolean isRemoteV2Available() {
+        HttpURLConnection conn = null;
+        try {
+            String base = BuildConfig.WEB_APP_URL.endsWith("/")
+                    ? BuildConfig.WEB_APP_URL
+                    : BuildConfig.WEB_APP_URL + "/";
+            URL url = new URL(base + "manifest.webmanifest");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(2500);
+            conn.setUseCaches(false);
+            if (conn.getResponseCode() != 200) return false;
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null && sb.length() < 1024) {
+                    sb.append(line);
+                }
+                return sb.toString().contains("Investigator MG");
+            }
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private void openCustomTab(Uri uri) {
@@ -212,5 +293,11 @@ public class MainActivity extends AppCompatActivity {
             startActivity(intent);
         } catch (ActivityNotFoundException ignored) {
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        executor.shutdownNow();
     }
 }
