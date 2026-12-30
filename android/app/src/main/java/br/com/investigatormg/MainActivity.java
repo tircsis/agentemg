@@ -104,6 +104,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setSupportMultipleWindows(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setUserAgentString(settings.getUserAgentString() + " InvestigatorMG-Android");
 
         webView.setBackgroundColor(Color.parseColor("#0B1116"));
 

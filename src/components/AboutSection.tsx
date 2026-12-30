@@ -66,6 +66,9 @@ export const AboutSection: React.FC<AboutSectionProps> = ({
     }
   };
 
+  const isAndroidPlayApp =
+    typeof navigator !== 'undefined' && navigator.userAgent.includes('InvestigatorMG-Android');
+
   return (
     <div>
       <div className="page-header">
@@ -164,28 +167,30 @@ export const AboutSection: React.FC<AboutSectionProps> = ({
           )}
         </div>
 
-        <div className="tool-panel">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
-            <HeartHandshake size={20} style={{ color: 'var(--accent-ink)' }} />
-            <h2 className="tool-panel-title">Apoie este Projeto</h2>
+        {!isAndroidPlayApp && (
+          <div className="tool-panel">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+              <HeartHandshake size={20} style={{ color: 'var(--accent-ink)' }} />
+              <h2 className="tool-panel-title">Apoie este Projeto</h2>
+            </div>
+            <p style={{ margin: '4px 0 12px', color: 'var(--text-secondary)', fontSize: 13.5 }}>
+              O Investigator MG é mantido gratuitamente. Caso queira incentivar novas ferramentas e a atualização constante da base de contatos, contribua com qualquer valor via Pix:
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
+              <img
+                src={qrDonationImg}
+                alt="QR Code Pix de apoio ao projeto Investigator MG"
+                className="qr-image"
+              />
+              <button
+                className="btn btn-secondary btn-sm"
+                onClick={() => onCopy(PIX_RAW, 'Chave Pix (CNPJ) copiada!')}
+              >
+                <Copy size={14} /> Chave Pix CNPJ: <span className="mono">{PIX_CNPJ}</span>
+              </button>
+            </div>
           </div>
-          <p style={{ margin: '4px 0 12px', color: 'var(--text-secondary)', fontSize: 13.5 }}>
-            O Investigator MG é mantido gratuitamente. Caso queira incentivar novas ferramentas e a atualização constante da base de contatos, contribua com qualquer valor via Pix:
-          </p>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-            <img
-              src={qrDonationImg}
-              alt="QR Code Pix de apoio ao projeto Investigator MG"
-              className="qr-image"
-            />
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={() => onCopy(PIX_RAW, 'Chave Pix (CNPJ) copiada!')}
-            >
-              <Copy size={14} /> Chave Pix CNPJ: <span className="mono">{PIX_CNPJ}</span>
-            </button>
-          </div>
-        </div>
+        )}
       </div>
 
       <div className="tool-panel legal-text">
