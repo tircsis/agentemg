@@ -1,0 +1,8 @@
+name = "investigator-mg-osint"
+main = "src/worker.js"
+compatibility_date = "2026-01-15"
+
+[vars]
+APP_NAME = "Investigator MG OSINT Edge API"
+# Chave pública oficial publicada pelo CNJ na Wiki do DataJud (pode ser sobrescrita via `wrangler secret put DATAJUD_API_KEY`)
+DATAJUD_API_KEY = "TXpyMllLSUJIOW84aDU4bldtY2M6ZnQxaTN0WkxRcENaanQzWU9aRGw2dw=="

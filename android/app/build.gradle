@@ -1,0 +1,74 @@
+plugins {
+    id 'com.android.application'
+}
+
+def webAppUrl = System.getenv("WEB_APP_URL") ?: "https://tircsis.github.io/agentemg/"
+
+android {
+    namespace 'br.com.investigatormg'
+    compileSdk 36
+    buildToolsVersion "35.0.0"
+
+    defaultConfig {
+        applicationId "br.com.investigatormg"
+        minSdk 24
+        targetSdk 36
+        versionCode 21
+        versionName "2.1.0"
+
+        buildConfigField "String", "WEB_APP_URL", "\"${webAppUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        release {
+            def ksProps = new Properties()
+            def ksPropsFile = rootProject.file("keystore.properties")
+            if (ksPropsFile.exists()) {
+                ksPropsFile.withInputStream { ksProps.load(it) }
+            }
+            def ksFile = rootProject.file(ksProps.getProperty("KEYSTORE_FILE", "investigatormg-release.jks"))
+            def ksPass = System.getenv("KEYSTORE_PASSWORD") ?: ksProps.getProperty("KEYSTORE_PASSWORD", "")
+            def kAlias = System.getenv("KEY_ALIAS") ?: ksProps.getProperty("KEY_ALIAS", "investigatormg")
+            def kPass = System.getenv("KEY_PASSWORD") ?: ksProps.getProperty("KEY_PASSWORD", ksPass)
+            if (ksFile.exists() && ksPass) {
+                storeFile ksFile
+                storePassword ksPass
+                keyAlias kAlias
+                keyPassword kPass
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (signingConfigs.release.storeFile != null) {
+                signingConfig signingConfigs.release
+            }
+        }
+        debug {
+            applicationIdSuffix ".beta"
+            versionNameSuffix "-beta"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.activity:activity:1.9.3'
+    implementation 'androidx.browser:browser:1.8.0'
+    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+    implementation 'androidx.webkit:webkit:1.12.1'
+}
