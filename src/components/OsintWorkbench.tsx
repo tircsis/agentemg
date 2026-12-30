@@ -31,6 +31,19 @@ import {
   validateCNPJ,
   validateIMEI,
 } from '../utils/validators';
+import {
+  decodeCnjNumber,
+  fetchDataJud,
+  fetchUsernameScan,
+  fetchSubdomains,
+  fetchGazettes,
+  fetchStealers,
+  fetchGeoSearch,
+  fetchCnpjResilient,
+  type DecodedCnjNumber,
+  type DataJudResponse,
+  type UsernameScanResponse,
+} from '../services/osintApi';
 
 export type OsintSubTab = 'dossie' | 'cnpj' | 'ip' | 'domain' | 'cep' | 'phone' | 'banks';
 
@@ -130,6 +143,8 @@ interface DomainResult {
     entities?: RdapEntity[];
   };
   dns: Record<string, DnsAnswer[]>;
+  subdomains?: string[];
+  subdomainsViaWorker?: boolean;
 }
 
 interface BankItem {
@@ -156,16 +171,12 @@ interface GeoMatch {
   type?: string;
 }
 
-interface GithubUserMatch {
-  login: string;
-  html_url: string;
-  avatar_url: string;
-}
-
 interface DossieLiveResult {
   query: string;
   city: string;
-  detectedType: 'cpf' | 'cnpj' | 'email' | 'username' | 'empresa-ou-nome';
+  detectedType: 'processo-cnj' | 'cpf' | 'cnpj' | 'email' | 'username' | 'empresa-ou-nome';
+  cnjDecoded?: DecodedCnjNumber | null;
+  dataJud?: DataJudResponse | null;
   cpfInfo?: { valid: boolean; formatted: string; fiscalRegion: string };
   cnpjInfo?: CnpjResponse | null;
   gazettesTotal: number;
@@ -174,7 +185,7 @@ interface DossieLiveResult {
   stealerDetails: Array<{ date_compromised?: string; computer_name?: string; malware_path?: string }>;
   emailMxRecords: string[];
   geoMatches: GeoMatch[];
-  githubUsers: GithubUserMatch[];
+  usernameScan?: UsernameScanResponse | null;
 }
 
 const DNS_TYPES = ['A', 'AAAA', 'MX', 'TXT', 'NS'] as const;
@@ -182,6 +193,7 @@ const DNS_TYPES = ['A', 'AAAA', 'MX', 'TXT', 'NS'] as const;
 function classifyTarget(raw: string): DossieLiveResult['detectedType'] {
   const s = raw.trim();
   const d = onlyDigits(s);
+  if (d.length === 20 && /^[\d.-]+$/.test(s)) return 'processo-cnj';
   if (s.includes('@') && s.includes('.') && !s.includes(' ')) return 'email';
   if (d.length === 11 && /^[\d.-]+$/.test(s)) return 'cpf';
   if (d.length === 14 && /^[\d./-]+$/.test(s)) return 'cnpj';
@@ -337,72 +349,44 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
     setDossieData(null);
 
     const cpfInfo = detectedType === 'cpf' ? validateCPF(digits) : undefined;
+    const cnjDecoded = detectedType === 'processo-cnj' ? decodeCnjNumber(digits) : null;
     const gazetteTerm =
-      detectedType === 'cpf' && cpfInfo ? `"${cpfInfo.formatted}" OR "${digits}"` : `"${q}"`;
+      detectedType === 'cpf' && cpfInfo
+        ? `"${cpfInfo.formatted}" OR "${digits}"`
+        : detectedType === 'processo-cnj' && cnjDecoded
+        ? `"${cnjDecoded.formatted}" OR "${digits}"`
+        : `"${q}"`;
 
-    // Parallel live public open-data calls (all CORS-safe, fail gracefully)
-    const [cnpjRes, gazettesRes, stealerRes, mxRes, geoRes, ghRes] = await Promise.all([
-      detectedType === 'cnpj'
-        ? fetch(`https://brasilapi.com.br/api/cnpj/v1/${digits}`)
-            .then((r) => (r.ok ? (r.json() as Promise<CnpjResponse>) : null))
-            .catch(() => null)
-        : Promise.resolve(null),
+    const scanHandle =
+      detectedType === 'username'
+        ? cleanHandle
+        : detectedType === 'email'
+        ? q.split('@')[0]
+        : '';
 
-      fetch(
-        `https://api.queridodiario.ok.org.br/gazettes?querystring=${encodeURIComponent(
-          gazetteTerm
-        )}&excerpt_size=220&number_of_excerpts=1&size=5`
-      )
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null),
-
-      detectedType === 'email'
-        ? fetch(
-            `https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email=${encodeURIComponent(
-              q
-            )}`
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : detectedType === 'username'
-        ? fetch(
-            `https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-username?username=${encodeURIComponent(
-              cleanHandle
-            )}`
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null),
-
-      detectedType === 'email'
-        ? fetch(
-            `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(
-              q.split('@')[1]
-            )}&type=MX`,
-            { headers: { Accept: 'application/dns-json' } }
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null),
-
-      detectedType === 'empresa-ou-nome'
-        ? fetch(
-            `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
-              city ? `${q}, ${city}, Brasil` : `${q}, Brasil`
-            )}&format=json&limit=4&countrycodes=br`
-          )
-            .then((r) => (r.ok ? (r.json() as Promise<GeoMatch[]>) : []))
-            .catch(() => [])
-        : Promise.resolve([] as GeoMatch[]),
-
-      detectedType === 'username' || detectedType === 'email'
-        ? fetch(
-            `https://api.github.com/search/users?q=${encodeURIComponent(cleanHandle)}&per_page=4`
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null)
-        : Promise.resolve(null),
-    ]);
+    const [dataJudRes, cnpjRes, gazettesRes, stealerRes, mxRes, geoRes, usernameScanRes] =
+      await Promise.all([
+        detectedType === 'processo-cnj' ? fetchDataJud(digits) : Promise.resolve(null),
+        detectedType === 'cnpj' ? (fetchCnpjResilient(digits) as Promise<CnpjResponse | null>) : Promise.resolve(null),
+        fetchGazettes(gazetteTerm),
+        detectedType === 'email'
+          ? fetchStealers({ email: q })
+          : detectedType === 'username'
+          ? fetchStealers({ username: cleanHandle })
+          : Promise.resolve(null),
+        detectedType === 'email'
+          ? fetch(
+              `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(q.split('@')[1])}&type=MX`,
+              { headers: { Accept: 'application/dns-json' } }
+            )
+              .then((r) => (r.ok ? r.json() : null))
+              .catch(() => null)
+          : Promise.resolve(null),
+        detectedType === 'empresa-ou-nome'
+          ? (fetchGeoSearch(city ? `${q}, ${city}, Brasil` : `${q}, Brasil`) as Promise<GeoMatch[]>)
+          : Promise.resolve([] as GeoMatch[]),
+        scanHandle ? fetchUsernameScan(scanHandle) : Promise.resolve(null),
+      ]);
 
     const stealersArr = Array.isArray(stealerRes?.stealers) ? stealerRes.stealers : [];
     const emailMxRecords = Array.isArray(mxRes?.Answer)
@@ -413,6 +397,8 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
       query: q,
       city,
       detectedType,
+      cnjDecoded,
+      dataJud: dataJudRes,
       cpfInfo,
       cnpjInfo: cnpjRes,
       gazettesTotal: typeof gazettesRes?.total_gazettes === 'number' ? gazettesRes.total_gazettes : 0,
@@ -421,7 +407,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
       stealerDetails: stealersArr.slice(0, 4),
       emailMxRecords,
       geoMatches: Array.isArray(geoRes) ? geoRes : [],
-      githubUsers: Array.isArray(ghRes?.items) ? (ghRes.items as GithubUserMatch[]) : [],
+      usernameScan: usernameScanRes,
     });
     setDossieLoading(false);
   }
@@ -436,14 +422,10 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
     setCnpjLoading(true);
     setCnpjData(null);
     try {
-      let res = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${digits}`);
-      if (!res.ok) {
-        res = await fetch(`https://minhareceita.org/${digits}`);
-      }
-      if (!res.ok) {
+      const data = (await fetchCnpjResilient(digits)) as CnpjResponse | null;
+      if (!data) {
         throw new Error('CNPJ não localizado nas bases públicas (BrasilAPI / MinhaReceita).');
       }
-      const data = (await res.json()) as CnpjResponse;
       setCnpjData(data);
     } catch (err) {
       setCnpjError(err instanceof Error ? err.message : 'Erro ao consultar CNPJ.');
@@ -497,10 +479,11 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
         ? `https://rdap.registro.br/domain/${encodeURIComponent(cleaned)}`
         : `https://rdap.org/domain/${encodeURIComponent(cleaned)}`;
 
-      const [rdapResult, ...dnsResults] = await Promise.all([
+      const [rdapResult, subResult, ...dnsResults] = await Promise.all([
         fetch(rdapUrl)
           .then((r) => (r.ok ? r.json() : undefined))
           .catch(() => undefined),
+        fetchSubdomains(cleaned),
         ...DNS_TYPES.map((type) =>
           fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(cleaned)}&type=${type}`, {
             headers: { Accept: 'application/dns-json' },
@@ -524,6 +507,8 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
         domain: cleaned,
         rdap: rdapResult,
         dns: dnsMap,
+        subdomains: subResult.subdomains,
+        subdomainsViaWorker: subResult.viaWorker,
       });
     } catch (err) {
       setDomainError(err instanceof Error ? err.message : 'Erro ao consultar domínio.');
@@ -685,7 +670,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
             <div>
               <h2 className="tool-panel-title">Dossiê 360° — Investigação Unificada de Alvo</h2>
               <p className="tool-panel-subtitle">
-                Pesquise por <strong>Nome Completo, CPF, Nome Fantasia (Empresa), E-mail ou @Username</strong>: cruza APIs abertas ao vivo (Diários Oficiais, Infostealers, Mapas, GitHub, MX) e gera a matriz completa de redes sociais, processos, empresas e vazamentos.
+                Pesquise por <strong>Nome, CPF, Processo CNJ (DataJud), Nome Fantasia, E-mail ou @Username</strong>: cruza APIs abertas ao vivo (DataJud, 12 redes por @username, Diários Oficiais, Infostealers, Mapas e MX) e gera a matriz completa.
               </p>
             </div>
           </div>
@@ -700,7 +685,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
               <input
                 id="dossie-target-input"
                 className="field-input"
-                placeholder="Ex: Nome completo, CPF, Nome Fantasia, email@dominio.com ou @usuario"
+                placeholder="Ex: Nome, CPF, Nº Processo CNJ, Nome Fantasia, email ou @usuario"
                 value={targetInput}
                 onChange={(e) => setTargetInput(e.target.value)}
               />
@@ -738,6 +723,113 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                   </span>
                 </h3>
               </div>
+
+              {dossieData.cnjDecoded && (
+                <div style={{ marginBottom: 14 }}>
+                  <div className="alert-box info">
+                    <Scale size={17} />
+                    <div>
+                      <strong>Processo CNJ {dossieData.cnjDecoded.formatted}</strong> —{' '}
+                      <strong>{dossieData.cnjDecoded.tribunalLabel}</strong> ({dossieData.cnjDecoded.segment}) • Ano{' '}
+                      <span className="mono">{dossieData.cnjDecoded.year}</span> • Unidade de origem{' '}
+                      <span className="mono">{dossieData.cnjDecoded.originUnit}</span>
+                    </div>
+                  </div>
+
+                  {dossieData.dataJud?.error && (
+                    <div className="alert-box warn">
+                      <AlertCircle size={17} /> <span>{dossieData.dataJud.error}</span>
+                    </div>
+                  )}
+
+                  {dossieData.dataJud?.processos && dossieData.dataJud.processos.length > 0 && (
+                    <div style={{ marginTop: 10 }}>
+                      {dossieData.dataJud.processos.map((proc, pIdx) => (
+                        <div key={pIdx} className="result-kv" style={{ marginBottom: 10 }}>
+                          <div className="section-header" style={{ marginBottom: 8 }}>
+                            <span className="section-title" style={{ fontSize: 14 }}>
+                              {proc.classe || 'Processo'} — {proc.tribunal} ({proc.grau})
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() =>
+                                onCopy(
+                                  [
+                                    `Processo CNJ: ${dossieData.cnjDecoded?.formatted || proc.numeroProcesso}`,
+                                    `Tribunal: ${proc.tribunal} (${proc.grau})`,
+                                    `Classe: ${proc.classe}`,
+                                    `Assuntos: ${proc.assuntos.join(', ')}`,
+                                    `Órgão Julgador: ${proc.orgaoJulgador}`,
+                                    `Sistema: ${proc.sistema} / ${proc.formato}`,
+                                    `Ajuizamento: ${proc.dataAjuizamento}`,
+                                    'Últimas movimentações:',
+                                    ...proc.movimentos.slice(0, 8).map((m) => `  - [${m.dataHora?.slice(0, 10) || ''}] ${m.nome}`),
+                                  ].join('\n'),
+                                  'Resumo DataJud copiado!'
+                                )
+                              }
+                            >
+                              <Copy size={13} /> Copiar Capa
+                            </button>
+                          </div>
+
+                          <div className="result-grid" style={{ marginTop: 0 }}>
+                            <div className="result-kv">
+                              <div className="result-k">Órgão Julgador</div>
+                              <div className="result-v">{proc.orgaoJulgador || '—'}</div>
+                            </div>
+                            <div className="result-kv">
+                              <div className="result-k">Assuntos</div>
+                              <div className="result-v">{proc.assuntos.join(' • ') || '—'}</div>
+                            </div>
+                            <div className="result-kv">
+                              <div className="result-k">Sistema / Formato</div>
+                              <div className="result-v">{[proc.sistema, proc.formato].filter(Boolean).join(' • ') || '—'}</div>
+                            </div>
+                            <div className="result-kv">
+                              <div className="result-k">Ajuizamento</div>
+                              <div className="result-v mono">
+                                {proc.dataAjuizamento ? new Date(proc.dataAjuizamento).toLocaleDateString('pt-BR') : '—'}
+                              </div>
+                            </div>
+                          </div>
+
+                          {proc.movimentos.length > 0 && (
+                            <div className="result-table-wrap" style={{ marginTop: 10 }}>
+                              <table className="result-table">
+                                <thead>
+                                  <tr>
+                                    <th>Data</th>
+                                    <th>Movimentação (DataJud CNJ)</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {proc.movimentos.slice(0, 10).map((m, mIdx) => (
+                                    <tr key={mIdx}>
+                                      <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                                        {m.dataHora ? new Date(m.dataHora).toLocaleDateString('pt-BR') : '—'}
+                                      </td>
+                                      <td>
+                                        {m.nome}
+                                        {m.complementos && m.complementos.length > 0 && (
+                                          <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                            {m.complementos.join(' • ')}
+                                          </div>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {dossieData.cpfInfo && (
                 <div className={`alert-box ${dossieData.cpfInfo.valid ? 'success' : 'error'}`}>
@@ -806,6 +898,44 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
               )}
 
               <div className="contacts-grid" style={{ marginTop: 10 }}>
+                {/* Multi-Platform Username Scan */}
+                {dossieData.usernameScan && (
+                  <div className="result-kv">
+                    <div className="result-k" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span>
+                        Varredura de Username (@{dossieData.usernameScan.username})
+                      </span>
+                      <span className="mono">
+                        {dossieData.usernameScan.foundCount}/{dossieData.usernameScan.checked}{' '}
+                        {dossieData.usernameScan.viaWorker ? 'Edge' : 'Direto'}
+                      </span>
+                    </div>
+                    {dossieData.usernameScan.foundCount > 0 ? (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                        {dossieData.usernameScan.results
+                          .filter((r) => r.found)
+                          .map((r) => (
+                            <a
+                              key={r.platform}
+                              href={r.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn btn-primary btn-sm"
+                              title={r.bio || r.displayName || r.platform}
+                            >
+                              {r.platform}
+                              {r.displayName ? ` (${r.displayName.slice(0, 14)})` : ''} <ExternalLink size={11} />
+                            </a>
+                          ))}
+                      </div>
+                    ) : (
+                      <div className="result-v" style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>
+                        Nenhum perfil público confirmado nas {dossieData.usernameScan.checked} plataforma(s) checadas.
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Querido Diário Live Gazettes */}
                 <div className="result-kv">
                   <div className="result-k" style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -876,26 +1006,6 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                             </a>
                           </div>
                         </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* GitHub public profiles */}
-                {dossieData.githubUsers.length > 0 && (
-                  <div className="result-kv">
-                    <div className="result-k">Perfis Públicos GitHub ({dossieData.githubUsers.length})</div>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
-                      {dossieData.githubUsers.map((u) => (
-                        <a
-                          key={u.login}
-                          href={u.html_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="btn btn-secondary btn-sm"
-                        >
-                          @{u.login} <ExternalLink size={12} />
-                        </a>
                       ))}
                     </div>
                   </div>
@@ -1703,6 +1813,37 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                   </tbody>
                 </table>
               </div>
+
+              {domainData.subdomains && domainData.subdomains.length > 0 && (
+                <div style={{ marginTop: 16 }}>
+                  <div className="section-header" style={{ marginBottom: 8 }}>
+                    <h3 className="section-title">
+                      Subdomínios Descobertos (crt.sh SSL)
+                      <span className="section-count">{domainData.subdomains.length}</span>
+                    </h3>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => onCopy(domainData.subdomains!.join('\n'), 'Lista de subdomínios copiada!')}
+                    >
+                      <Copy size={13} /> Copiar Lista
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {domainData.subdomains.slice(0, 40).map((sub) => (
+                      <a
+                        key={sub}
+                        href={`https://${sub}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="tag-chip mono"
+                      >
+                        {sub}
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="quick-links-bar">
                 <a

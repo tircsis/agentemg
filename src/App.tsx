@@ -41,6 +41,9 @@ function detectSmartAction(raw: string): { tab: OsintSubTab; label: string; valu
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(s)) {
     return { tab: 'ip', label: `Consultar GeoIP para ${s}`, value: s };
   }
+  if (digits.length === 20 && /^[\d.-]+$/.test(s)) {
+    return { tab: 'dossie', label: `Consultar Processo CNJ (DataJud)`, value: s };
+  }
   if (s.includes('@') && s.includes('.') && !s.includes(' ')) {
     return { tab: 'dossie', label: `Investigar E-mail no Dossiê 360°`, value: s };
   }

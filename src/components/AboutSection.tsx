@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Smartphone,
   Laptop,
@@ -7,8 +7,12 @@ import {
   HeartHandshake,
   CheckCircle2,
   Download,
+  Cloud,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import qrDonationImg from '../assets/qrcode_donation.jpeg';
+import { getWorkerUrl, setWorkerUrl, testWorkerHealth } from '../services/osintApi';
 
 interface AboutSectionProps {
   onCopy: (text: string, label?: string) => void;
@@ -24,13 +28,51 @@ export const AboutSection: React.FC<AboutSectionProps> = ({
   canInstallPwa,
   onTriggerInstall,
 }) => {
+  const [workerInput, setWorkerInput] = useState(() => getWorkerUrl());
+  const [workerStatus, setWorkerStatus] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle');
+  const [workerVersion, setWorkerVersion] = useState('');
+
+  useEffect(() => {
+    const current = getWorkerUrl();
+    if (current) {
+      setWorkerStatus('testing');
+      void testWorkerHealth(current).then((res) => {
+        if (res.ok) {
+          setWorkerStatus('ok');
+          setWorkerVersion(res.version || '2.1');
+        } else {
+          setWorkerStatus('error');
+        }
+      });
+    }
+  }, []);
+
+  const handleSaveWorker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = workerInput.trim().replace(/\/+$/, '');
+    setWorkerUrl(cleaned);
+    if (!cleaned) {
+      setWorkerStatus('idle');
+      setWorkerVersion('');
+      return;
+    }
+    setWorkerStatus('testing');
+    const res = await testWorkerHealth(cleaned);
+    if (res.ok) {
+      setWorkerStatus('ok');
+      setWorkerVersion(res.version || '2.1');
+    } else {
+      setWorkerStatus('error');
+    }
+  };
+
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Sobre o Investigator MG & Instalação</h1>
+          <h1 className="page-title">Sobre o Investigator MG &amp; Instalação</h1>
           <p className="page-desc">
-            Versão Web/PWA 2.0 — desenhada para funcionar em iPhone, Android e PC com atualizações instantâneas sem depender de novas compilações na loja.
+            Versão Web/PWA 2.1 — desenhada para funcionar em iPhone, Android e PC com atualizações instantâneas sem depender de novas compilações na loja.
           </p>
         </div>
       </div>
@@ -44,6 +86,48 @@ export const AboutSection: React.FC<AboutSectionProps> = ({
           Minas Gerais ou de qualquer órgão público. O aplicativo apenas organiza atalhos para portais públicos/oficiais
           já existentes na internet e consultas abertas (OSINT).
         </div>
+      </div>
+
+      {/* Cloudflare Worker OSINT Engine Config */}
+      <div className="tool-panel" style={{ marginBottom: 20 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Cloud size={20} style={{ color: 'var(--accent-ink)' }} />
+            <h2 className="tool-panel-title">Motor OSINT Edge (Cloudflare Worker)</h2>
+          </div>
+          {workerStatus === 'ok' && (
+            <span className="tag-chip open">Conectado • v{workerVersion}</span>
+          )}
+          {workerStatus === 'testing' && (
+            <span className="tag-chip"><Loader2 size={11} className="spin" style={{ marginRight: 5 }} /> Verificando...</span>
+          )}
+          {workerStatus === 'error' && (
+            <span className="tag-chip restricted">Inacessível</span>
+          )}
+          {workerStatus === 'idle' && (
+            <span className="tag-chip">Modo Direto (sem Worker)</span>
+          )}
+        </div>
+        <p style={{ margin: '0 0 12px', fontSize: 13.5, color: 'var(--text-secondary)' }}>
+          Conecta consultas sem bloqueio de CORS diretamente no navegador: <strong>DataJud CNJ</strong> (capa e movimentações de processos em 90+ tribunais), <strong>varredura de @username em 12 plataformas</strong>, <strong>subdomínios crt.sh</strong> e proxy <strong>Querido Diário / Hudson Rock</strong>.
+        </p>
+        <form className="input-row" style={{ marginBottom: 6 }} onSubmit={(e) => void handleSaveWorker(e)}>
+          <input
+            id="worker-url-input"
+            className="field-input mono"
+            placeholder="https://investigator-mg-osint.<seu-subdominio>.workers.dev"
+            value={workerInput}
+            onChange={(e) => setWorkerInput(e.target.value)}
+          />
+          <button id="worker-save-btn" type="submit" className="btn btn-primary">
+            Testar &amp; Salvar
+          </button>
+        </form>
+        {workerStatus === 'error' && (
+          <div className="alert-box error" style={{ marginTop: 10, marginBottom: 0 }}>
+            <AlertCircle size={16} /> <span>Não foi possível alcançar <code>/api/health</code> nesta URL. Verifique se o Worker foi publicado.</span>
+          </div>
+        )}
       </div>
 
       <div className="about-grid" style={{ marginBottom: 20 }}>
