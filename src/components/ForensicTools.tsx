@@ -177,41 +177,71 @@ export const ForensicTools: React.FC<ForensicToolsProps> = ({ onCopy, onSendToOs
         </div>
       </div>
 
-      <div className="osint-tabs" role="tablist" aria-label="Ferramentas Forenses">
+      <div className="forensic-hub-grid" role="tablist" aria-label="Ferramentas Forenses">
         <button
           id="forensic-tab-exif"
-          className={`osint-tab ${subTab === 'exif' ? 'active' : ''}`}
+          type="button"
+          className={`hub-tile ${subTab === 'exif' ? 'active' : ''}`}
+          style={{ '--tile-idx': 0 } as React.CSSProperties}
           onClick={() => setSubTab('exif')}
         >
-          <Camera size={16} /> Metadados EXIF & GPS
+          <div className="hub-tile-icon"><Camera size={17} /></div>
+          <div className="hub-tile-text">
+            <span className="hub-tile-title">EXIF &amp; GPS</span>
+            <span className="hub-tile-sub">Metadados de fotos</span>
+          </div>
         </button>
         <button
           id="forensic-tab-hash"
-          className={`osint-tab ${subTab === 'hash' ? 'active' : ''}`}
+          type="button"
+          className={`hub-tile ${subTab === 'hash' ? 'active' : ''}`}
+          style={{ '--tile-idx': 1 } as React.CSSProperties}
           onClick={() => setSubTab('hash')}
         >
-          <FileCheck2 size={16} /> Hash / Cadeia de Custódia
+          <div className="hub-tile-icon"><FileCheck2 size={17} /></div>
+          <div className="hub-tile-text">
+            <span className="hub-tile-title">Hash Custódia</span>
+            <span className="hub-tile-sub">SHA-256 / SHA-512</span>
+          </div>
         </button>
         <button
           id="forensic-tab-ioc"
-          className={`osint-tab ${subTab === 'ioc' ? 'active' : ''}`}
+          type="button"
+          className={`hub-tile ${subTab === 'ioc' ? 'active' : ''}`}
+          style={{ '--tile-idx': 2 } as React.CSSProperties}
           onClick={() => setSubTab('ioc')}
         >
-          <ScanText size={16} /> Extrator de Indicadores
+          <div className="hub-tile-icon"><ScanText size={17} /></div>
+          <div className="hub-tile-text">
+            <span className="hub-tile-title">Extrator IoC</span>
+            <span className="hub-tile-sub">IP, CPF, CNPJ, Tel</span>
+          </div>
         </button>
         <button
           id="forensic-tab-converters"
-          className={`osint-tab ${subTab === 'converters' ? 'active' : ''}`}
+          type="button"
+          className={`hub-tile ${subTab === 'converters' ? 'active' : ''}`}
+          style={{ '--tile-idx': 3 } as React.CSSProperties}
           onClick={() => setSubTab('converters')}
         >
-          <Clock size={16} /> Timestamp / Geo / Base64
+          <div className="hub-tile-icon"><Clock size={17} /></div>
+          <div className="hub-tile-text">
+            <span className="hub-tile-title">Conversores</span>
+            <span className="hub-tile-sub">Epoch, Geo, Base64</span>
+          </div>
         </button>
         <button
           id="forensic-tab-notes"
-          className={`osint-tab ${subTab === 'notes' ? 'active' : ''}`}
+          type="button"
+          className={`hub-tile ${subTab === 'notes' ? 'active' : ''}`}
+          style={{ '--tile-idx': 4 } as React.CSSProperties}
           onClick={() => setSubTab('notes')}
         >
-          <NotebookPen size={16} /> Caderno Local ({notes.length})
+          <div className="hub-tile-icon"><NotebookPen size={17} /></div>
+          <div className="hub-tile-text">
+            <span className="hub-tile-title">Caderno ({notes.length})</span>
+            <span className="hub-tile-sub">Anotações locais</span>
+          </div>
         </button>
       </div>
 
@@ -500,8 +530,8 @@ export const ForensicTools: React.FC<ForensicToolsProps> = ({ onCopy, onSendToOs
                   {iocs.emails.map((em) => (
                     <div key={em} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 6 }}>
                       <span className="mono" style={{ fontSize: 12.5, wordBreak: 'break-all' }}>{em}</span>
-                      <button className="btn btn-secondary btn-sm" onClick={() => onSendToOsint('dorks', em)}>
-                        Dork
+                      <button className="btn btn-secondary btn-sm" onClick={() => onSendToOsint('dossie', em)}>
+                        Dossiê 360°
                       </button>
                     </div>
                   ))}
@@ -512,7 +542,12 @@ export const ForensicTools: React.FC<ForensicToolsProps> = ({ onCopy, onSendToOs
                 <div className="result-kv">
                   <div className="result-k">CPFs ({iocs.cpfs.length})</div>
                   {iocs.cpfs.map((c) => (
-                    <div key={c} className="mono" style={{ marginTop: 5, wordBreak: 'break-all' }}>{c}</div>
+                    <div key={c} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                      <span className="mono" style={{ wordBreak: 'break-all' }}>{c}</span>
+                      <button className="btn btn-secondary btn-sm" onClick={() => onSendToOsint('dossie', c)}>
+                        Dossiê 360°
+                      </button>
+                    </div>
                   ))}
                 </div>
               )}

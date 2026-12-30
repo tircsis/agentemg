@@ -13,6 +13,18 @@ import {
   Star,
   ExternalLink,
   Lock,
+  LayoutGrid,
+  List,
+  Fingerprint,
+  FileText,
+  Mail,
+  Building2,
+  Car,
+  Gavel,
+  GraduationCap,
+  Landmark,
+  Radar,
+  PhoneCall,
 } from 'lucide-react';
 import {
   SYSTEM_CATEGORIES,
@@ -28,29 +40,83 @@ interface SystemsCatalogProps {
   globalQuery: string;
 }
 
-function getCategoryIcon(cat: SystemCategory) {
+const VIEW_PREF_KEY = 'investigator_mg_view_mode_v2';
+
+function getItemIcon(item: SystemLink, size = 19) {
+  switch (item.id) {
+    case 'sip':
+      return <Fingerprint size={size} />;
+    case 'reds':
+    case 'delegacia-virtual':
+    case 'sei-mg':
+      return <FileText size={size} />;
+    case 'pcnet':
+      return <Briefcase size={size} />;
+    case 'webmail-pcmg':
+      return <Mail size={size} />;
+    case 'detran-mg':
+    case 'senatran':
+      return <Car size={size} />;
+    case 'cortex-mj':
+    case 'infoseg':
+      return <Radar size={size} />;
+    case 'bnmp-cnj':
+    case 'tjmg-consulta':
+      return <Gavel size={size} />;
+    case 'sisbajud':
+    case 'tce-mg':
+    case 'tse-contas':
+      return <Landmark size={size} />;
+    case 'ead-pcmg':
+      return <GraduationCap size={size} />;
+    case 'portaljud-vivo':
+    case 'infoguard-tim':
+    case 'vigia-claro':
+    case 'anatel-prestadoras':
+      return <PhoneCall size={size} />;
+    case 'consulta-delegacia':
+    case 'mg-gov':
+    case 'portal-servidor-mg':
+    case 'siad':
+    case 'sisad':
+    case 'sac24-mg':
+      return <Building2 size={size} />;
+    default:
+      return getCategoryIcon(item.category, size);
+  }
+}
+
+function getCategoryIcon(cat: SystemCategory, size = 19) {
   switch (cat) {
     case 'policial-mg':
-      return <Shield size={18} />;
+      return <Shield size={size} />;
     case 'nacional-judicial':
-      return <Scale size={18} />;
+      return <Scale size={size} />;
     case 'osint-rede':
-      return <Globe size={18} />;
+      return <Globe size={size} />;
     case 'osint-telecom':
-      return <Radio size={18} />;
+      return <Radio size={size} />;
     case 'osint-cripto':
-      return <Bitcoin size={18} />;
+      return <Bitcoin size={size} />;
     case 'osint-identidade':
-      return <UserSearch size={18} />;
+      return <UserSearch size={size} />;
     case 'osint-geoint':
-      return <Map size={18} />;
+      return <Map size={size} />;
     case 'osint-juridico':
-      return <Briefcase size={18} />;
+      return <Briefcase size={size} />;
     case 'osint-veiculos':
-      return <Plane size={18} />;
+      return <Plane size={size} />;
     case 'osint-referencia':
-      return <BookOpen size={18} />;
+      return <BookOpen size={size} />;
   }
+}
+
+function getCompactTitle(name: string): string {
+  const byDash = name.split(' — ')[0];
+  if (byDash.length > 13 && byDash.includes(' / ')) {
+    return byDash.split(' / ')[0];
+  }
+  return byDash;
 }
 
 export const SystemsCatalog: React.FC<SystemsCatalogProps> = ({
@@ -60,6 +126,24 @@ export const SystemsCatalog: React.FC<SystemsCatalogProps> = ({
   globalQuery,
 }) => {
   const [selectedCat, setSelectedCat] = useState<'all' | SystemCategory>('all');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>(() => {
+    try {
+      const saved = localStorage.getItem(VIEW_PREF_KEY);
+      if (saved === 'list' || saved === 'grid') return saved;
+    } catch {
+      // ignore
+    }
+    return 'grid';
+  });
+
+  const changeViewMode = (next: 'grid' | 'list') => {
+    setViewMode(next);
+    try {
+      localStorage.setItem(VIEW_PREF_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
 
   const categories = SYSTEM_CATEGORIES.filter((c) =>
     mode === 'sistemas' ? c.group === 'sistemas' : c.group === 'osint'
@@ -85,7 +169,7 @@ export const SystemsCatalog: React.FC<SystemsCatalogProps> = ({
       ? SYSTEM_LINKS.filter((l) => favorites.includes(l.id))
       : [];
 
-  const renderCard = (item: SystemLink) => {
+  const renderTile = (item: SystemLink, index: number) => {
     const isFav = favorites.includes(item.id);
     const iconTone =
       item.access === 'restrito'
@@ -93,12 +177,67 @@ export const SystemsCatalog: React.FC<SystemsCatalogProps> = ({
         : item.category === 'osint-rede' || item.category === 'osint-geoint'
         ? 'info'
         : '';
+
     return (
-      <div className="system-card" key={item.id}>
+      <div
+        className="system-tile"
+        key={item.id}
+        style={{ '--tile-idx': index } as React.CSSProperties}
+      >
+        <span
+          className={`tile-access-dot ${item.access === 'restrito' ? 'restricted' : 'open'}`}
+          title={item.access === 'restrito' ? 'Acesso Restrito (credencial institucional)' : 'Fonte Aberta'}
+        >
+          {item.access === 'restrito' ? <Lock size={9} /> : <Globe size={9} />}
+          <span>{item.access === 'restrito' ? 'Restrito' : item.badge || 'Aberto'}</span>
+        </span>
+
+        <button
+          type="button"
+          className={`tile-fav-btn ${isFav ? 'starred' : ''}`}
+          title={isFav ? 'Remover dos favoritos' : 'Fixar nos favoritos'}
+          aria-label={isFav ? 'Remover dos favoritos' : 'Fixar nos favoritos'}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onToggleFavorite(item.id);
+          }}
+        >
+          <Star size={14} fill={isFav ? 'currentColor' : 'none'} />
+        </button>
+
+        <a
+          href={item.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="system-tile-link"
+          title={`${item.name} — ${item.shortDesc}`}
+        >
+          <div className={`tile-icon-medallion ${iconTone}`}>{getItemIcon(item, 20)}</div>
+          <div className="tile-title">{getCompactTitle(item.name)}</div>
+          <div className="tile-caption">{item.shortDesc}</div>
+        </a>
+      </div>
+    );
+  };
+
+  const renderListCard = (item: SystemLink, index: number) => {
+    const isFav = favorites.includes(item.id);
+    const iconTone =
+      item.access === 'restrito'
+        ? 'warn'
+        : item.category === 'osint-rede' || item.category === 'osint-geoint'
+        ? 'info'
+        : '';
+
+    return (
+      <div
+        className="system-card"
+        key={item.id}
+        style={{ '--tile-idx': index } as React.CSSProperties}
+      >
         <div className="system-card-top">
-          <div className={`system-icon-wrap ${iconTone}`}>
-            {getCategoryIcon(item.category)}
-          </div>
+          <div className={`system-icon-wrap ${iconTone}`}>{getItemIcon(item, 18)}</div>
           <button
             type="button"
             className={`fav-btn ${isFav ? 'starred' : ''}`}
@@ -143,18 +282,44 @@ export const SystemsCatalog: React.FC<SystemsCatalogProps> = ({
     );
   };
 
+  const renderCollection = (items: SystemLink[]) =>
+    viewMode === 'grid' ? (
+      <div className="tiles-grid">{items.map((item, idx) => renderTile(item, idx))}</div>
+    ) : (
+      <div className="systems-grid">{items.map((item, idx) => renderListCard(item, idx))}</div>
+    );
+
   return (
     <div>
       <div className="page-header">
         <div>
           <h1 className="page-title">
-            {mode === 'sistemas' ? 'Sistemas Policiais & MG' : 'Catálogo de Fontes Abertas (OSINT)'}
+            {mode === 'sistemas' ? 'Sistemas Policiais & MG' : 'Fontes Abertas (OSINT)'}
           </h1>
           <p className="page-desc">
             {mode === 'sistemas'
-              ? 'Acesso rápido aos sistemas institucionais de Minas Gerais (SIP, REDS, PCnet, ISP, SEI, SIAD, Webmail), plataformas federais e portais judiciais de operadoras.'
-              : 'Curadoria de plataformas externas de inteligência em fontes abertas: redes sociais, vazamentos, infraestrutura, ERBs, criptomoedas, satélite e transparência.'}
+              ? 'Acesso rápido em grade aos sistemas de MG, plataformas federais e portais judiciais.'
+              : 'Plataformas curadas de inteligência em fontes abertas por especialidade.'}
           </p>
+        </div>
+
+        <div className="view-switcher" role="group" aria-label="Modo de exibição">
+          <button
+            id="view-mode-grid"
+            type="button"
+            className={`view-switch-btn ${viewMode === 'grid' ? 'active' : ''}`}
+            onClick={() => changeViewMode('grid')}
+          >
+            <LayoutGrid size={14} /> Grade
+          </button>
+          <button
+            id="view-mode-list"
+            type="button"
+            className={`view-switch-btn ${viewMode === 'list' ? 'active' : ''}`}
+            onClick={() => changeViewMode('list')}
+          >
+            <List size={14} /> Detalhado
+          </button>
         </div>
       </div>
 
@@ -162,11 +327,11 @@ export const SystemsCatalog: React.FC<SystemsCatalogProps> = ({
         <section className="section-block">
           <div className="section-header">
             <h2 className="section-title">
-              <Star size={16} style={{ color: 'var(--warn)' }} /> Acesso Rápido (Favoritos)
+              <Star size={15} style={{ color: 'var(--warn)' }} /> Acesso Rápido
               <span className="section-count">{pinnedFavorites.length}</span>
             </h2>
           </div>
-          <div className="systems-grid">{pinnedFavorites.map(renderCard)}</div>
+          {renderCollection(pinnedFavorites)}
         </section>
       )}
 
@@ -206,7 +371,7 @@ export const SystemsCatalog: React.FC<SystemsCatalogProps> = ({
                     <span className="section-count">{items.length}</span>
                   </h2>
                 </div>
-                <div className="systems-grid">{items.map(renderCard)}</div>
+                {renderCollection(items)}
               </section>
             );
           })

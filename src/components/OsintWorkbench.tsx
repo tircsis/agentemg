@@ -14,9 +14,17 @@ import {
   CheckCircle2,
   MessageCircle,
   ShieldCheck,
+  UserSearch,
+  ClipboardPaste,
+  ShieldAlert,
+  FileText,
+  Users,
+  Scale,
+  Mail,
 } from 'lucide-react';
 import {
   onlyDigits,
+  formatCPF,
   formatCNPJ,
   formatPhoneBR,
   validateCPF,
@@ -24,7 +32,7 @@ import {
   validateIMEI,
 } from '../utils/validators';
 
-export type OsintSubTab = 'cnpj' | 'ip' | 'domain' | 'cep' | 'phone' | 'dorks' | 'banks';
+export type OsintSubTab = 'dossie' | 'cnpj' | 'ip' | 'domain' | 'cep' | 'phone' | 'banks';
 
 interface OsintWorkbenchProps {
   onCopy: (text: string, label?: string) => void;
@@ -131,10 +139,65 @@ interface BankItem {
   fullName: string;
 }
 
+interface GazetteItem {
+  territory_name?: string;
+  state_code?: string;
+  date?: string;
+  edition?: string;
+  url?: string;
+  txt_url?: string;
+  excerpts?: string[];
+}
+
+interface GeoMatch {
+  display_name: string;
+  lat: string;
+  lon: string;
+  type?: string;
+}
+
+interface GithubUserMatch {
+  login: string;
+  html_url: string;
+  avatar_url: string;
+}
+
+interface DossieLiveResult {
+  query: string;
+  city: string;
+  detectedType: 'cpf' | 'cnpj' | 'email' | 'username' | 'empresa-ou-nome';
+  cpfInfo?: { valid: boolean; formatted: string; fiscalRegion: string };
+  cnpjInfo?: CnpjResponse | null;
+  gazettesTotal: number;
+  gazettes: GazetteItem[];
+  stealersCount: number | null;
+  stealerDetails: Array<{ date_compromised?: string; computer_name?: string; malware_path?: string }>;
+  emailMxRecords: string[];
+  geoMatches: GeoMatch[];
+  githubUsers: GithubUserMatch[];
+}
+
 const DNS_TYPES = ['A', 'AAAA', 'MX', 'TXT', 'NS'] as const;
 
+function classifyTarget(raw: string): DossieLiveResult['detectedType'] {
+  const s = raw.trim();
+  const d = onlyDigits(s);
+  if (s.includes('@') && s.includes('.') && !s.includes(' ')) return 'email';
+  if (d.length === 11 && /^[\d.-]+$/.test(s)) return 'cpf';
+  if (d.length === 14 && /^[\d./-]+$/.test(s)) return 'cnpj';
+  if (s.startsWith('@') || (!s.includes(' ') && /^[a-zA-Z0-9._-]{3,32}$/.test(s))) return 'username';
+  return 'empresa-ou-nome';
+}
+
 export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, externalQuery }) => {
-  const [subTab, setSubTab] = useState<OsintSubTab>('cnpj');
+  const [subTab, setSubTab] = useState<OsintSubTab>('dossie');
+  const [smartHint, setSmartHint] = useState('');
+
+  // Dossiê 360° state
+  const [targetInput, setTargetInput] = useState('');
+  const [targetCity, setTargetCity] = useState('');
+  const [dossieLoading, setDossieLoading] = useState(false);
+  const [dossieData, setDossieData] = useState<DossieLiveResult | null>(null);
 
   // CNPJ state
   const [cnpjInput, setCnpjInput] = useState('');
@@ -163,12 +226,6 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
   // Phone state
   const [phoneInput, setPhoneInput] = useState('');
 
-  // Dorks state
-  const [dorkName, setDorkName] = useState('');
-  const [dorkExtra, setDorkExtra] = useState('');
-  const [dorkCity, setDorkCity] = useState('');
-  const [dorkDomain, setDorkDomain] = useState('');
-
   // Banks & Validators state
   const [banks, setBanks] = useState<BankItem[]>([]);
   const [banksLoading, setBanksLoading] = useState(false);
@@ -178,7 +235,10 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
   useEffect(() => {
     if (!externalQuery) return;
     setSubTab(externalQuery.tab);
-    if (externalQuery.tab === 'cnpj') {
+    if (externalQuery.tab === 'dossie') {
+      setTargetInput(externalQuery.value);
+      void runDossie360(externalQuery.value, targetCity);
+    } else if (externalQuery.tab === 'cnpj') {
       setCnpjInput(externalQuery.value);
       void runCnpjLookup(externalQuery.value);
     } else if (externalQuery.tab === 'ip') {
@@ -187,10 +247,11 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
     } else if (externalQuery.tab === 'domain') {
       setDomainInput(externalQuery.value);
       void runDomainLookup(externalQuery.value);
+    } else if (externalQuery.tab === 'cep') {
+      setCepInput(externalQuery.value);
+      void runCepLookup(externalQuery.value);
     } else if (externalQuery.tab === 'phone') {
       setPhoneInput(externalQuery.value);
-    } else if (externalQuery.tab === 'dorks') {
-      setDorkName(externalQuery.value);
     }
   }, [externalQuery]);
 
@@ -204,6 +265,166 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
         .finally(() => setBanksLoading(false));
     }
   }, [subTab, banks.length, banksLoading]);
+
+  async function pasteInto(setter: (val: string) => void) {
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (text) setter(text);
+    } catch {
+      setSmartHint('Toque no campo e use Colar do teclado (permissão de área de transferência restrita).');
+      window.setTimeout(() => setSmartHint(''), 3500);
+    }
+  }
+
+  async function handleSmartPasteDetect() {
+    try {
+      const raw = (await navigator.clipboard.readText()).trim();
+      if (!raw) {
+        setSmartHint('Área de transferência vazia. Copie um IP, CNPJ, CEP, telefone, domínio ou nome.');
+        window.setTimeout(() => setSmartHint(''), 3500);
+        return;
+      }
+      const d = onlyDigits(raw);
+      if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(raw)) {
+        setSubTab('ip');
+        setIpInput(raw);
+        void runIpLookup(raw);
+        return;
+      }
+      if (d.length === 14 && /^[\d./-]+$/.test(raw)) {
+        setSubTab('cnpj');
+        setCnpjInput(raw);
+        void runCnpjLookup(raw);
+        return;
+      }
+      if (d.length === 8 && /^[\d-]+$/.test(raw)) {
+        setSubTab('cep');
+        setCepInput(raw);
+        void runCepLookup(raw);
+        return;
+      }
+      if ((d.length === 10 || d.length === 11) && /^[\d()\s+-]+$/.test(raw) && !raw.includes('.')) {
+        setSubTab('phone');
+        setPhoneInput(raw);
+        return;
+      }
+      if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(raw) && !raw.includes('@') && !raw.includes(' ')) {
+        setSubTab('domain');
+        setDomainInput(raw);
+        void runDomainLookup(raw);
+        return;
+      }
+      // Fallback: Dossiê 360° (Nome, CPF, Empresa, E-mail ou Username)
+      setSubTab('dossie');
+      setTargetInput(raw);
+      void runDossie360(raw, targetCity);
+    } catch {
+      setSmartHint('Não foi possível ler automaticamente — cole o termo diretamente no campo abaixo.');
+      window.setTimeout(() => setSmartHint(''), 3500);
+    }
+  }
+
+  async function runDossie360(rawQuery?: string, rawCity?: string) {
+    const q = (rawQuery ?? targetInput).trim();
+    const city = (rawCity ?? targetCity).trim();
+    if (!q) return;
+
+    const detectedType = classifyTarget(q);
+    const cleanHandle = q.replace(/^@/, '');
+    const digits = onlyDigits(q);
+
+    setDossieLoading(true);
+    setDossieData(null);
+
+    const cpfInfo = detectedType === 'cpf' ? validateCPF(digits) : undefined;
+    const gazetteTerm =
+      detectedType === 'cpf' && cpfInfo ? `"${cpfInfo.formatted}" OR "${digits}"` : `"${q}"`;
+
+    // Parallel live public open-data calls (all CORS-safe, fail gracefully)
+    const [cnpjRes, gazettesRes, stealerRes, mxRes, geoRes, ghRes] = await Promise.all([
+      detectedType === 'cnpj'
+        ? fetch(`https://brasilapi.com.br/api/cnpj/v1/${digits}`)
+            .then((r) => (r.ok ? (r.json() as Promise<CnpjResponse>) : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+
+      fetch(
+        `https://api.queridodiario.ok.org.br/gazettes?querystring=${encodeURIComponent(
+          gazetteTerm
+        )}&excerpt_size=220&number_of_excerpts=1&size=5`
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+
+      detectedType === 'email'
+        ? fetch(
+            `https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-email?email=${encodeURIComponent(
+              q
+            )}`
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : detectedType === 'username'
+        ? fetch(
+            `https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-username?username=${encodeURIComponent(
+              cleanHandle
+            )}`
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+
+      detectedType === 'email'
+        ? fetch(
+            `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(
+              q.split('@')[1]
+            )}&type=MX`,
+            { headers: { Accept: 'application/dns-json' } }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+
+      detectedType === 'empresa-ou-nome'
+        ? fetch(
+            `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(
+              city ? `${q}, ${city}, Brasil` : `${q}, Brasil`
+            )}&format=json&limit=4&countrycodes=br`
+          )
+            .then((r) => (r.ok ? (r.json() as Promise<GeoMatch[]>) : []))
+            .catch(() => [])
+        : Promise.resolve([] as GeoMatch[]),
+
+      detectedType === 'username' || detectedType === 'email'
+        ? fetch(
+            `https://api.github.com/search/users?q=${encodeURIComponent(cleanHandle)}&per_page=4`
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const stealersArr = Array.isArray(stealerRes?.stealers) ? stealerRes.stealers : [];
+    const emailMxRecords = Array.isArray(mxRes?.Answer)
+      ? (mxRes.Answer as DnsAnswer[]).map((a) => a.data)
+      : [];
+
+    setDossieData({
+      query: q,
+      city,
+      detectedType,
+      cpfInfo,
+      cnpjInfo: cnpjRes,
+      gazettesTotal: typeof gazettesRes?.total_gazettes === 'number' ? gazettesRes.total_gazettes : 0,
+      gazettes: Array.isArray(gazettesRes?.gazettes) ? (gazettesRes.gazettes as GazetteItem[]) : [],
+      stealersCount: stealerRes ? stealersArr.length : null,
+      stealerDetails: stealersArr.slice(0, 4),
+      emailMxRecords,
+      geoMatches: Array.isArray(geoRes) ? geoRes : [],
+      githubUsers: Array.isArray(ghRes?.items) ? (ghRes.items as GithubUserMatch[]) : [],
+    });
+    setDossieLoading(false);
+  }
 
   async function runCnpjLookup(rawVal?: string) {
     const digits = onlyDigits(rawVal ?? cnpjInput);
@@ -345,73 +566,6 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
 
   const phoneParsed = formatPhoneBR(phoneInput);
 
-  // Dork builder
-  const buildDorks = () => {
-    const target = dorkName.trim();
-    const extra = dorkExtra.trim();
-    const city = dorkCity.trim();
-    const dom = dorkDomain.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
-    const parts: string[] = [];
-    if (target) parts.push(`"${target}"`);
-    if (extra) parts.push(`"${extra}"`);
-    if (city) parts.push(`"${city}"`);
-    const base = parts.join(' ');
-
-    const items: Array<{ label: string; query: string; url: string }> = [];
-    if (base) {
-      items.push({
-        label: 'Busca Exata Geral (Google)',
-        query: base,
-        url: `https://www.google.com/search?q=${encodeURIComponent(base)}`,
-      });
-      items.push({
-        label: 'Redes Sociais (IG, FB, TikTok, X, LinkedIn)',
-        query: `${base} (site:instagram.com OR site:facebook.com OR site:tiktok.com OR site:linkedin.com OR site:x.com)`,
-        url: `https://www.google.com/search?q=${encodeURIComponent(
-          `${base} (site:instagram.com OR site:facebook.com OR site:tiktok.com OR site:linkedin.com OR site:x.com)`
-        )}`,
-      });
-      items.push({
-        label: 'Processos, Diários Oficiais & Gov.br',
-        query: `${base} (site:jus.br OR site:gov.br OR site:escavador.com OR site:jusbrasil.com.br)`,
-        url: `https://www.google.com/search?q=${encodeURIComponent(
-          `${base} (site:jus.br OR site:gov.br OR site:escavador.com OR site:jusbrasil.com.br)`
-        )}`,
-      });
-      items.push({
-        label: 'Documentos Públicos (PDF / DOC / XLS)',
-        query: `${base} (filetype:pdf OR filetype:xlsx OR filetype:docx OR filetype:csv)`,
-        url: `https://www.google.com/search?q=${encodeURIComponent(
-          `${base} (filetype:pdf OR filetype:xlsx OR filetype:docx OR filetype:csv)`
-        )}`,
-      });
-      items.push({
-        label: 'Pastebins & Vazamentos Indexados',
-        query: `${base} (site:pastebin.com OR site:github.com OR site:trello.com OR site:docs.google.com)`,
-        url: `https://www.google.com/search?q=${encodeURIComponent(
-          `${base} (site:pastebin.com OR site:github.com OR site:trello.com OR site:docs.google.com)`
-        )}`,
-      });
-    }
-    if (dom) {
-      items.push({
-        label: `Subdomínios e Páginas em ${dom}`,
-        query: `site:${dom}`,
-        url: `https://www.google.com/search?q=${encodeURIComponent(`site:${dom}`)}`,
-      });
-      items.push({
-        label: `Arquivos Expostos em ${dom}`,
-        query: `site:${dom} (filetype:pdf OR filetype:xls OR filetype:sql OR filetype:env OR intitle:"index of")`,
-        url: `https://www.google.com/search?q=${encodeURIComponent(
-          `site:${dom} (filetype:pdf OR filetype:xls OR filetype:sql OR filetype:env OR intitle:"index of")`
-        )}`,
-      });
-    }
-    return items;
-  };
-
-  const dorksList = buildDorks();
-
   // Document auto-validator
   const docDigits = onlyDigits(docInput);
   const cpfCheck = docDigits.length === 11 ? validateCPF(docDigits) : null;
@@ -438,75 +592,636 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
     return fn && typeof fn[3] === 'string' ? fn[3] : entity?.handle || '—';
   };
 
+  // Build 360° pivot matrix for current target
+  const activeTarget = (dossieData?.query || targetInput).trim();
+  const activeCity = (dossieData?.city || targetCity).trim();
+  const activeHandle = activeTarget.replace(/^@/, '');
+  const activeQuoted = activeTarget
+    ? activeCity
+      ? `"${activeTarget}" "${activeCity}"`
+      : `"${activeTarget}"`
+    : '';
+  const activeCpfDigits = onlyDigits(activeTarget);
+  const activeQueryWithCpf =
+    activeCpfDigits.length === 11 && /^[\d.-]+$/.test(activeTarget)
+      ? `"${formatCPF(activeCpfDigits)}" OR "${activeCpfDigits}"`
+      : activeQuoted;
+
+  const hubItems: Array<{
+    id: OsintSubTab;
+    title: string;
+    sub: string;
+    icon: React.ReactNode;
+  }> = [
+    { id: 'dossie', title: 'Dossiê 360°', sub: 'Nome, CPF, Empresa, Email', icon: <UserSearch size={18} /> },
+    { id: 'cnpj', title: 'CNPJ / QSA', sub: 'Receita & Sócios', icon: <Building2 size={18} /> },
+    { id: 'ip', title: 'IP & GeoIP', sub: 'Provedor & ASN', icon: <Network size={18} /> },
+    { id: 'domain', title: 'Domínio', sub: 'RDAP / WHOIS & DNS', icon: <Globe size={18} /> },
+    { id: 'cep', title: 'CEP & Mapa', sub: 'Endereço & StreetView', icon: <MapPin size={18} /> },
+    { id: 'phone', title: 'Telefone', sub: 'DDD & WhatsApp', icon: <Phone size={18} /> },
+    { id: 'banks', title: 'Bancos', sub: 'COMPE, CPF & IMEI', icon: <Landmark size={18} /> },
+  ];
+
   return (
     <div>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Consultas OSINT ao Vivo</h1>
+          <h1 className="page-title">Central OSINT ao Vivo</h1>
           <p className="page-desc">
-            Consulte fontes abertas diretamente pelo navegador (Receita Federal, RDAP/WHOIS, DNS, GeoIP, CEP, Telefone, Dorks e Bancos) sem armazenar histórico em servidor.
+            Selecione um módulo abaixo ou use <strong>Colar &amp; Detectar</strong> para cruzar fontes abertas instantaneamente.
           </p>
         </div>
       </div>
 
-      <div className="osint-tabs" role="tablist" aria-label="Ferramentas OSINT">
+      {/* Dynamic Animated 8-Tile OSINT Hub */}
+      <div className="osint-hub-grid" role="tablist" aria-label="Ferramentas OSINT">
+        {hubItems.map((item, idx) => (
+          <button
+            key={item.id}
+            id={`osint-tab-${item.id}`}
+            type="button"
+            role="tab"
+            aria-selected={subTab === item.id}
+            className={`hub-tile ${subTab === item.id ? 'active' : ''}`}
+            style={{ '--tile-idx': idx } as React.CSSProperties}
+            onClick={() => setSubTab(item.id)}
+          >
+            <div className="hub-tile-icon">{item.icon}</div>
+            <div className="hub-tile-text">
+              <span className="hub-tile-title">{item.title}</span>
+              <span className="hub-tile-sub">{item.sub}</span>
+            </div>
+          </button>
+        ))}
+
         <button
-          id="osint-tab-cnpj"
-          className={`osint-tab ${subTab === 'cnpj' ? 'active' : ''}`}
-          onClick={() => setSubTab('cnpj')}
+          id="osint-smart-paste"
+          type="button"
+          className="hub-tile smart-action"
+          style={{ '--tile-idx': 7 } as React.CSSProperties}
+          onClick={() => void handleSmartPasteDetect()}
+          title="Lê a área de transferência, detecta IP/CNPJ/CEP/Telefone/Domínio/Alvo e já executa a consulta"
         >
-          <Building2 size={16} /> CNPJ / QSA
-        </button>
-        <button
-          id="osint-tab-ip"
-          className={`osint-tab ${subTab === 'ip' ? 'active' : ''}`}
-          onClick={() => setSubTab('ip')}
-        >
-          <Network size={16} /> IP & GeoIP
-        </button>
-        <button
-          id="osint-tab-domain"
-          className={`osint-tab ${subTab === 'domain' ? 'active' : ''}`}
-          onClick={() => setSubTab('domain')}
-        >
-          <Globe size={16} /> Domínio / WHOIS / DNS
-        </button>
-        <button
-          id="osint-tab-cep"
-          className={`osint-tab ${subTab === 'cep' ? 'active' : ''}`}
-          onClick={() => setSubTab('cep')}
-        >
-          <MapPin size={16} /> CEP & Mapa
-        </button>
-        <button
-          id="osint-tab-phone"
-          className={`osint-tab ${subTab === 'phone' ? 'active' : ''}`}
-          onClick={() => setSubTab('phone')}
-        >
-          <Phone size={16} /> Telefone / WhatsApp
-        </button>
-        <button
-          id="osint-tab-dorks"
-          className={`osint-tab ${subTab === 'dorks' ? 'active' : ''}`}
-          onClick={() => setSubTab('dorks')}
-        >
-          <Search size={16} /> Google Dorks
-        </button>
-        <button
-          id="osint-tab-banks"
-          className={`osint-tab ${subTab === 'banks' ? 'active' : ''}`}
-          onClick={() => setSubTab('banks')}
-        >
-          <Landmark size={16} /> Bancos & Validador
+          <div className="hub-tile-icon">
+            <ClipboardPaste size={18} />
+          </div>
+          <div className="hub-tile-text">
+            <span className="hub-tile-title">Colar</span>
+            <span className="hub-tile-sub">Auto-detectar alvo</span>
+          </div>
         </button>
       </div>
 
-      {/* ==================== CNPJ ==================== */}
-      {subTab === 'cnpj' && (
-        <div className="tool-panel">
+      {smartHint && (
+        <div className="alert-box info" style={{ marginBottom: 14 }}>
+          <AlertCircle size={16} /> <span>{smartHint}</span>
+        </div>
+      )}
+
+      {/* ==================== DOSSIÊ 360° (ALVO) ==================== */}
+      {subTab === 'dossie' && (
+        <div key="dossie" className="tool-panel tool-panel-animated">
           <div className="tool-panel-header">
             <div>
-              <h2 className="tool-panel-title">Consulta CNPJ & Quadro Societário (QSA)</h2>
+              <h2 className="tool-panel-title">Dossiê 360° — Investigação Unificada de Alvo</h2>
+              <p className="tool-panel-subtitle">
+                Pesquise por <strong>Nome Completo, CPF, Nome Fantasia (Empresa), E-mail ou @Username</strong>: cruza APIs abertas ao vivo (Diários Oficiais, Infostealers, Mapas, GitHub, MX) e gera a matriz completa de redes sociais, processos, empresas e vazamentos.
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void runDossie360();
+            }}
+          >
+            <div className="input-row">
+              <input
+                id="dossie-target-input"
+                className="field-input"
+                placeholder="Ex: Nome completo, CPF, Nome Fantasia, email@dominio.com ou @usuario"
+                value={targetInput}
+                onChange={(e) => setTargetInput(e.target.value)}
+              />
+              <input
+                id="dossie-city-input"
+                className="field-input"
+                style={{ maxWidth: 230 }}
+                placeholder="Cidade/UF (opcional, ex: BH)"
+                value={targetCity}
+                onChange={(e) => setTargetCity(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void pasteInto(setTargetInput)}
+                title="Colar da área de transferência"
+              >
+                <ClipboardPaste size={15} />
+              </button>
+              <button id="dossie-submit" type="submit" className="btn btn-primary" disabled={dossieLoading}>
+                {dossieLoading ? <Loader2 size={16} className="spin" /> : <UserSearch size={16} />}
+                Investigar Alvo
+              </button>
+            </div>
+          </form>
+
+          {/* Live Open-Data Results */}
+          {dossieData && (
+            <div style={{ marginTop: 14, marginBottom: 18 }}>
+              <div className="section-header">
+                <h3 className="section-title">
+                  Achados em Bases Abertas (Ao Vivo)
+                  <span className="tag-chip open">
+                    Tipo detectado: {dossieData.detectedType.toUpperCase()}
+                  </span>
+                </h3>
+              </div>
+
+              {dossieData.cpfInfo && (
+                <div className={`alert-box ${dossieData.cpfInfo.valid ? 'success' : 'error'}`}>
+                  {dossieData.cpfInfo.valid ? <CheckCircle2 size={17} /> : <AlertCircle size={17} />}
+                  <div>
+                    <strong>
+                      CPF {dossieData.cpfInfo.formatted}: {dossieData.cpfInfo.valid ? 'VÁLIDO' : 'INVÁLIDO'}
+                    </strong>
+                    {dossieData.cpfInfo.valid && (
+                      <span> — Região Fiscal de emissão (9º dígito): <strong>{dossieData.cpfInfo.fiscalRegion}</strong></span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {dossieData.cnpjInfo && (
+                <div className="alert-box success">
+                  <Building2 size={17} />
+                  <div>
+                    <strong>{dossieData.cnpjInfo.razao_social}</strong> ({dossieData.cnpjInfo.descricao_situacao_cadastral}) —{' '}
+                    {dossieData.cnpjInfo.municipio}/{dossieData.cnpjInfo.uf} •{' '}
+                    {dossieData.cnpjInfo.qsa?.length || 0} sócio(s)
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ marginLeft: 10 }}
+                      onClick={() => {
+                        setCnpjInput(dossieData.cnpjInfo!.cnpj);
+                        setCnpjData(dossieData.cnpjInfo!);
+                        setSubTab('cnpj');
+                      }}
+                    >
+                      Ver QSA Completo
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {dossieData.stealersCount !== null && (
+                <div className={`alert-box ${dossieData.stealersCount > 0 ? 'error' : 'success'}`}>
+                  {dossieData.stealersCount > 0 ? <ShieldAlert size={17} /> : <ShieldCheck size={17} />}
+                  <div>
+                    <strong>Hudson Rock (Infostealers):</strong>{' '}
+                    {dossieData.stealersCount > 0
+                      ? `${dossieData.stealersCount} ocorrência(s) de comprometimento por malware infostealer localizada(s)!`
+                      : 'Nenhum registro público de infostealer localizado na base Cavalier.'}
+                    {dossieData.stealerDetails.length > 0 && (
+                      <div className="mono" style={{ fontSize: 12, marginTop: 4 }}>
+                        {dossieData.stealerDetails
+                          .map((s) => `${s.date_compromised || '?'} (${s.computer_name || 'host'})`)
+                          .join(' • ')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {dossieData.emailMxRecords.length > 0 && (
+                <div className="alert-box info">
+                  <Mail size={17} />
+                  <div>
+                    <strong>Servidor de E-mail (MX Ativo):</strong>{' '}
+                    <span className="mono">{dossieData.emailMxRecords.slice(0, 3).join(' • ')}</span>
+                  </div>
+                </div>
+              )}
+
+              <div className="contacts-grid" style={{ marginTop: 10 }}>
+                {/* Querido Diário Live Gazettes */}
+                <div className="result-kv">
+                  <div className="result-k" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Diários Oficiais (Querido Diário)</span>
+                    <span className="mono">{dossieData.gazettesTotal} menções</span>
+                  </div>
+                  {dossieData.gazettes.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
+                      {dossieData.gazettes.slice(0, 3).map((g, i) => (
+                        <div key={i} style={{ fontSize: 12.5, borderBottom: '1px solid var(--border-subtle)', paddingBottom: 6 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                            <strong>
+                              {g.territory_name}/{g.state_code}
+                            </strong>
+                            <span className="mono" style={{ color: 'var(--text-muted)' }}>
+                              {g.date}
+                            </span>
+                          </div>
+                          {g.excerpts?.[0] && (
+                            <div style={{ color: 'var(--text-secondary)', fontSize: 11.5, marginTop: 3 }}>
+                              {g.excerpts[0].replace(/<[^>]+>/g, '').slice(0, 150)}...
+                            </div>
+                          )}
+                          {g.url && (
+                            <a
+                              href={g.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ color: 'var(--accent-ink)', fontSize: 11.5, display: 'inline-flex', alignItems: 'center', gap: 4, marginTop: 3 }}
+                            >
+                              Abrir Diário Oficial <ExternalLink size={11} />
+                            </a>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="result-v" style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>
+                      Nenhuma menção exata encontrada nos diários municipais indexados.
+                    </div>
+                  )}
+                </div>
+
+                {/* OpenStreetMap Geo Matches */}
+                {dossieData.geoMatches.length > 0 && (
+                  <div className="result-kv">
+                    <div className="result-k">Localizações Encontradas no Mapa (OSM)</div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 7, marginTop: 6 }}>
+                      {dossieData.geoMatches.map((m, i) => (
+                        <div key={i} style={{ fontSize: 12.5 }}>
+                          <div>{m.display_name}</div>
+                          <div style={{ display: 'flex', gap: 8, marginTop: 3 }}>
+                            <a
+                              href={`https://www.google.com/maps?q=${m.lat},${m.lon}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ color: 'var(--accent-ink)', fontSize: 11.5 }}
+                            >
+                              Google Maps ↗
+                            </a>
+                            <a
+                              href={`https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${m.lat},${m.lon}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ color: 'var(--info)', fontSize: 11.5 }}
+                            >
+                              Street View ↗
+                            </a>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* GitHub public profiles */}
+                {dossieData.githubUsers.length > 0 && (
+                  <div className="result-kv">
+                    <div className="result-k">Perfis Públicos GitHub ({dossieData.githubUsers.length})</div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                      {dossieData.githubUsers.map((u) => (
+                        <a
+                          key={u.login}
+                          href={u.html_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn btn-secondary btn-sm"
+                        >
+                          @{u.login} <ExternalLink size={12} />
+                        </a>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 360° Pivot Matrix (Always active as soon as target is typed) */}
+          {activeTarget ? (
+            <div>
+              <div className="section-header" style={{ marginTop: 10 }}>
+                <h3 className="section-title">
+                  Matriz de Cruzamento 360° — <span className="mono">{activeTarget}</span>
+                </h3>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => onCopy(activeQueryWithCpf, 'Query de busca copiada!')}
+                >
+                  <Copy size={13} /> Copiar Query
+                </button>
+              </div>
+
+              <div className="contacts-grid">
+                {/* 1. Redes Sociais */}
+                <div className="result-kv">
+                  <div className="result-k" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Users size={13} /> Redes Sociais &amp; Perfis
+                  </div>
+                  <div className="quick-links-bar" style={{ marginTop: 8, paddingTop: 0, borderTop: 'none' }}>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.google.com/search?q=${encodeURIComponent(
+                        `${activeQueryWithCpf} (site:instagram.com OR site:facebook.com OR site:tiktok.com OR site:linkedin.com OR site:x.com OR site:threads.net)`
+                      )}`}
+                    >
+                      Dork Redes <ExternalLink size={12} />
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.instagram.com/${encodeURIComponent(activeHandle)}/`}
+                    >
+                      Instagram
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.facebook.com/search/top/?q=${encodeURIComponent(activeTarget)}`}
+                    >
+                      Facebook
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.tiktok.com/search?q=${encodeURIComponent(activeTarget)}`}
+                    >
+                      TikTok
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.linkedin.com/search/results/all/?keywords=${encodeURIComponent(activeTarget)}`}
+                    >
+                      LinkedIn
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://whatsmyname.app/`}
+                    >
+                      WhatsMyName (600+ sites)
+                    </a>
+                  </div>
+                </div>
+
+                {/* 2. E-mail & Vazamentos */}
+                <div className="result-kv">
+                  <div className="result-k" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldAlert size={13} /> E-mail &amp; Vazamentos (Leaks)
+                  </div>
+                  <div className="quick-links-bar" style={{ marginTop: 8, paddingTop: 0, borderTop: 'none' }}>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://haveibeenpwned.com/`}
+                    >
+                      Have I Been Pwned
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://epieos.com/`}
+                    >
+                      Epieos (Google/Maps)
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://intelx.io/?s=${encodeURIComponent(activeTarget)}`}
+                    >
+                      IntelX <ExternalLink size={12} />
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://dehashed.com/search?query=${encodeURIComponent(activeTarget)}`}
+                    >
+                      DeHashed
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.google.com/search?q=${encodeURIComponent(
+                        `${activeQueryWithCpf} (site:pastebin.com OR site:github.com OR site:trello.com OR site:docs.google.com)`
+                      )}`}
+                    >
+                      Dork Pastebins
+                    </a>
+                  </div>
+                </div>
+
+                {/* 3. Empresas & Nome Fantasia */}
+                <div className="result-kv">
+                  <div className="result-k" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Building2 size={13} /> Empresas, Sócios &amp; Fantasia
+                  </div>
+                  <div className="quick-links-bar" style={{ marginTop: 8, paddingTop: 0, borderTop: 'none' }}>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.google.com/search?q=${encodeURIComponent(
+                        `${activeQueryWithCpf} (site:casadosdados.com.br OR site:cnpj.biz OR site:econodata.com.br OR site:consultasocio.com)`
+                      )}`}
+                    >
+                      Buscar CNPJ / Sócio <ExternalLink size={12} />
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://casadosdados.com.br/solucao/cnpj/pesquisa-avancada`}
+                    >
+                      Casa dos Dados
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://portaldatransparencia.gov.br/busca?termo=${encodeURIComponent(activeTarget)}`}
+                    >
+                      Transparência CGU
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://jucemg.mg.gov.br/`}
+                    >
+                      JUCEMG
+                    </a>
+                  </div>
+                </div>
+
+                {/* 4. Processos & Diários Oficiais */}
+                <div className="result-kv">
+                  <div className="result-k" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Scale size={13} /> Processos, Mandados &amp; Diários
+                  </div>
+                  <div className="quick-links-bar" style={{ marginTop: 8, paddingTop: 0, borderTop: 'none' }}>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.escavador.com/busca?qo=t&q=${encodeURIComponent(activeTarget)}`}
+                    >
+                      Escavador <ExternalLink size={12} />
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.jusbrasil.com.br/busca?q=${encodeURIComponent(activeTarget)}`}
+                    >
+                      Jusbrasil
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://portalbnmp.cnj.jus.br/`}
+                    >
+                      BNMP CNJ
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.tjmg.jus.br/portal-tjmg/processos/consulta-processual/`}
+                    >
+                      TJMG
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://portal.trf6.jus.br/consulta-processual/`}
+                    >
+                      TRF6 MG
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.google.com/search?q=${encodeURIComponent(
+                        `${activeQueryWithCpf} (site:jus.br OR site:gov.br OR site:in.gov.br)`
+                      )}`}
+                    >
+                      Dork Jus / Gov
+                    </a>
+                  </div>
+                </div>
+
+                {/* 5. Mapas & Localização */}
+                <div className="result-kv">
+                  <div className="result-k" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <MapPin size={13} /> Localização, Mapas &amp; Fotos
+                  </div>
+                  <div className="quick-links-bar" style={{ marginTop: 8, paddingTop: 0, borderTop: 'none' }}>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                        activeCity ? `${activeTarget}, ${activeCity}` : activeTarget
+                      )}`}
+                    >
+                      Google Maps <ExternalLink size={12} />
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.google.com/search?tbm=isch&q=${encodeURIComponent(activeQuoted)}`}
+                    >
+                      Google Imagens
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://yandex.com/images/search?text=${encodeURIComponent(activeTarget)}`}
+                    >
+                      Yandex Imagens
+                    </a>
+                  </div>
+                </div>
+
+                {/* 6. Documentos Públicos */}
+                <div className="result-kv">
+                  <div className="result-k" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <FileText size={13} /> Documentos Indexados &amp; Arquivo
+                  </div>
+                  <div className="quick-links-bar" style={{ marginTop: 8, paddingTop: 0, borderTop: 'none' }}>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://www.google.com/search?q=${encodeURIComponent(
+                        `${activeQueryWithCpf} (filetype:pdf OR filetype:xlsx OR filetype:docx OR filetype:csv)`
+                      )}`}
+                    >
+                      PDF / Planilhas <ExternalLink size={12} />
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://queridodiario.ok.org.br/busca?q=${encodeURIComponent(activeTarget)}`}
+                    >
+                      Querido Diário
+                    </a>
+                    <a
+                      className="btn btn-secondary btn-sm"
+                      target="_blank"
+                      rel="noreferrer"
+                      href={`https://divulgacandcontas.tse.jus.br/`}
+                    >
+                      Bens/Contas TSE
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="alert-box info">
+              <Search size={17} />
+              <span>
+                Digite um <strong>Nome</strong>, <strong>CPF</strong>, <strong>Nome Fantasia</strong>,{' '}
+                <strong>E-mail</strong> ou <strong>@apelido</strong> para disparar a pesquisa aberta ao vivo e montar a matriz 360°.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== CNPJ ==================== */}
+      {subTab === 'cnpj' && (
+        <div key="cnpj" className="tool-panel tool-panel-animated">
+          <div className="tool-panel-header">
+            <div>
+              <h2 className="tool-panel-title">Consulta CNPJ &amp; Quadro Societário (QSA)</h2>
               <p className="tool-panel-subtitle">
                 Dados públicos oficiais da Receita Federal via BrasilAPI / MinhaReceita.
               </p>
@@ -527,9 +1242,17 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
               value={cnpjInput}
               onChange={(e) => setCnpjInput(e.target.value)}
             />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void pasteInto(setCnpjInput)}
+              title="Colar CNPJ"
+            >
+              <ClipboardPaste size={15} />
+            </button>
             <button id="cnpj-submit" type="submit" className="btn btn-primary" disabled={cnpjLoading}>
               {cnpjLoading ? <Loader2 size={16} className="spin" /> : <Search size={16} />}
-              Consultar CNPJ
+              Consultar
             </button>
           </form>
 
@@ -630,7 +1353,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                           <th>Nome do Sócio</th>
                           <th>Qualificação</th>
                           <th>Entrada</th>
-                          <th>Documento</th>
+                          <th>Ação</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -639,7 +1362,21 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                             <td><strong>{s.nome_socio || '—'}</strong></td>
                             <td>{s.qualificacao_socio || '—'}</td>
                             <td className="mono">{s.data_entrada_sociedade || '—'}</td>
-                            <td className="mono">{s.cnpj_cpf_do_socio || '—'}</td>
+                            <td>
+                              {s.nome_socio && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  onClick={() => {
+                                    setTargetInput(s.nome_socio!);
+                                    setSubTab('dossie');
+                                    void runDossie360(s.nome_socio!, cnpjData.municipio || '');
+                                  }}
+                                >
+                                  Dossiê 360°
+                                </button>
+                              )}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -691,10 +1428,10 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
 
       {/* ==================== IP & GEOIP ==================== */}
       {subTab === 'ip' && (
-        <div className="tool-panel">
+        <div key="ip" className="tool-panel tool-panel-animated">
           <div className="tool-panel-header">
             <div>
-              <h2 className="tool-panel-title">Rastreamento IP, Provedor (ISP) & ASN</h2>
+              <h2 className="tool-panel-title">Rastreamento IP, Provedor (ISP) &amp; ASN</h2>
               <p className="tool-panel-subtitle">
                 Identifique geolocalização aproximada, operadora/provedor e ASN de um endereço IPv4 ou IPv6.
               </p>
@@ -711,10 +1448,18 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
             <input
               id="ip-input"
               className="field-input mono"
-              placeholder="Ex: 8.8.8.8 ou 200.160.2.3 (deixe vazio para ver seu IP)"
+              placeholder="Ex: 8.8.8.8 ou 200.160.2.3 (vazio = Meu IP)"
               value={ipInput}
               onChange={(e) => setIpInput(e.target.value)}
             />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void pasteInto(setIpInput)}
+              title="Colar IP"
+            >
+              <ClipboardPaste size={15} />
+            </button>
             <button id="ip-submit" type="submit" className="btn btn-primary" disabled={ipLoading}>
               {ipLoading ? <Loader2 size={16} className="spin" /> : <Network size={16} />}
               Consultar IP
@@ -790,7 +1535,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                     rel="noreferrer"
                     href={`https://www.google.com/maps?q=${ipData.latitude},${ipData.longitude}`}
                   >
-                    <MapPin size={14} /> Abrir no Google Maps
+                    <MapPin size={14} /> Google Maps
                   </a>
                 )}
                 <a
@@ -823,7 +1568,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                   rel="noreferrer"
                   href={`https://bgp.he.net/ip/${encodeURIComponent(ipData.ip)}`}
                 >
-                  <ExternalLink size={14} /> BGP.he.net / Bloco ASN
+                  <ExternalLink size={14} /> BGP.he.net
                 </a>
                 <a
                   className="btn btn-secondary btn-sm"
@@ -841,10 +1586,10 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
 
       {/* ==================== DOMAIN / WHOIS / DNS ==================== */}
       {subTab === 'domain' && (
-        <div className="tool-panel">
+        <div key="domain" className="tool-panel tool-panel-animated">
           <div className="tool-panel-header">
             <div>
-              <h2 className="tool-panel-title">WHOIS / RDAP & Registros DNS ao Vivo</h2>
+              <h2 className="tool-panel-title">WHOIS / RDAP &amp; Registros DNS ao Vivo</h2>
               <p className="tool-panel-subtitle">
                 Consulta titularidade oficial (Registro.br RDAP para .br e RDAP global) + registros DNS via Cloudflare DoH.
               </p>
@@ -865,9 +1610,17 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
               value={domainInput}
               onChange={(e) => setDomainInput(e.target.value)}
             />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void pasteInto(setDomainInput)}
+              title="Colar domínio"
+            >
+              <ClipboardPaste size={15} />
+            </button>
             <button id="domain-submit" type="submit" className="btn btn-primary" disabled={domainLoading}>
               {domainLoading ? <Loader2 size={16} className="spin" /> : <Globe size={16} />}
-              Investigar Domínio
+              Investigar
             </button>
           </form>
 
@@ -887,9 +1640,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                   <div className="result-grid">
                     {domainData.rdap.entities?.slice(0, 3).map((ent, i) => (
                       <div className="result-kv" key={i}>
-                        <div className="result-k">
-                          Entidade ({(ent.roles || ['contato']).join(', ')})
-                        </div>
+                        <div className="result-k">Entidade ({(ent.roles || ['contato']).join(', ')})</div>
                         <div className="result-v">
                           {extractVcardName(ent)}
                           {ent.publicIds?.[0] ? ` • ${ent.publicIds[0].identifier}` : ''}
@@ -899,9 +1650,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                     {domainData.rdap.events?.map((ev, i) => (
                       <div className="result-kv" key={`ev-${i}`}>
                         <div className="result-k">{ev.eventAction}</div>
-                        <div className="result-v mono">
-                          {new Date(ev.eventDate).toLocaleString('pt-BR')}
-                        </div>
+                        <div className="result-v mono">{new Date(ev.eventDate).toLocaleString('pt-BR')}</div>
                       </div>
                     ))}
                     {domainData.rdap.status && (
@@ -988,14 +1737,6 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                 >
                   <ExternalLink size={14} /> VirusTotal
                 </a>
-                <a
-                  className="btn btn-secondary btn-sm"
-                  target="_blank"
-                  rel="noreferrer"
-                  href="https://registro.br/tecnologia/ferramentas/whois/"
-                >
-                  <ExternalLink size={14} /> WHOIS Registro.br
-                </a>
               </div>
             </div>
           )}
@@ -1004,10 +1745,10 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
 
       {/* ==================== CEP ==================== */}
       {subTab === 'cep' && (
-        <div className="tool-panel">
+        <div key="cep" className="tool-panel tool-panel-animated">
           <div className="tool-panel-header">
             <div>
-              <h2 className="tool-panel-title">Consulta CEP & Localização</h2>
+              <h2 className="tool-panel-title">Consulta CEP &amp; Localização</h2>
               <p className="tool-panel-subtitle">
                 Consulta logradouro, bairro, município e coordenadas com atalhos diretos para Maps e Street View.
               </p>
@@ -1028,6 +1769,14 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
               value={cepInput}
               onChange={(e) => setCepInput(e.target.value)}
             />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void pasteInto(setCepInput)}
+              title="Colar CEP"
+            >
+              <ClipboardPaste size={15} />
+            </button>
             <button id="cep-submit" type="submit" className="btn btn-primary" disabled={cepLoading}>
               {cepLoading ? <Loader2 size={16} className="spin" /> : <MapPin size={16} />}
               Consultar CEP
@@ -1111,12 +1860,12 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
 
       {/* ==================== PHONE ==================== */}
       {subTab === 'phone' && (
-        <div className="tool-panel">
+        <div key="phone" className="tool-panel tool-panel-animated">
           <div className="tool-panel-header">
             <div>
-              <h2 className="tool-panel-title">Análise de Telefone, DDD & WhatsApp Direto</h2>
+              <h2 className="tool-panel-title">Análise de Telefone, DDD &amp; WhatsApp Direto</h2>
               <p className="tool-panel-subtitle">
-                Identifica DDD/região, abre conversa no WhatsApp sem precisar salvar o número na agenda e monta buscas OSINT.
+                Identifica DDD/região, abre conversa no WhatsApp sem precisar salvar na agenda e monta buscas OSINT.
               </p>
             </div>
           </div>
@@ -1129,6 +1878,14 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
               value={phoneInput}
               onChange={(e) => setPhoneInput(e.target.value)}
             />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => void pasteInto(setPhoneInput)}
+              title="Colar telefone"
+            >
+              <ClipboardPaste size={15} /> Colar
+            </button>
           </div>
 
           {phoneParsed ? (
@@ -1169,7 +1926,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                   rel="noreferrer"
                   href="https://consultanumero.abrtelecom.com.br/consultanumero/consulta/consultaSituacaoAtualCtg"
                 >
-                  <ExternalLink size={14} /> Consultar Operadora (ABR)
+                  <ExternalLink size={14} /> Operadora (ABR)
                 </a>
                 <a
                   className="btn btn-secondary btn-sm"
@@ -1179,7 +1936,7 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                     `"${phoneParsed.digits}" OR "${phoneParsed.formatted}" OR "${phoneParsed.e164}"`
                   )}`}
                 >
-                  <Search size={14} /> Google Dork do Número
+                  <Search size={14} /> Google Dork
                 </a>
                 <button
                   className="btn btn-secondary btn-sm"
@@ -1198,96 +1955,13 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
         </div>
       )}
 
-      {/* ==================== GOOGLE DORKS ==================== */}
-      {subTab === 'dorks' && (
-        <div className="tool-panel">
-          <div className="tool-panel-header">
-            <div>
-              <h2 className="tool-panel-title">Construtor de Google Dorks (OSINT)</h2>
-              <p className="tool-panel-subtitle">
-                Combine nome, apelido, CPF, e-mail, cidade ou domínio para gerar consultas táticas avançadas instantaneamente.
-              </p>
-            </div>
-          </div>
-
-          <div className="input-row">
-            <input
-              id="dork-name"
-              className="field-input"
-              placeholder="Nome completo, apelido ou e-mail do alvo"
-              value={dorkName}
-              onChange={(e) => setDorkName(e.target.value)}
-            />
-            <input
-              id="dork-extra"
-              className="field-input"
-              placeholder="Termo auxiliar (CPF, telefone, empresa...)"
-              value={dorkExtra}
-              onChange={(e) => setDorkExtra(e.target.value)}
-            />
-          </div>
-          <div className="input-row">
-            <input
-              id="dork-city"
-              className="field-input"
-              placeholder="Cidade ou Estado (ex: Belo Horizonte)"
-              value={dorkCity}
-              onChange={(e) => setDorkCity(e.target.value)}
-            />
-            <input
-              id="dork-domain"
-              className="field-input mono"
-              placeholder="Domínio específico (opcional, ex: site.com.br)"
-              value={dorkDomain}
-              onChange={(e) => setDorkDomain(e.target.value)}
-            />
-          </div>
-
-          {dorksList.length > 0 ? (
-            <div className="notes-list">
-              {dorksList.map((d, i) => (
-                <div className="note-item" key={i}>
-                  <div className="note-item-head">
-                    <span className="note-title">{d.label}</span>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => onCopy(d.query, 'Dork copiado!')}
-                      >
-                        <Copy size={13} /> Copiar
-                      </button>
-                      <a
-                        className="btn btn-primary btn-sm"
-                        href={d.url}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <ExternalLink size={13} /> Executar
-                      </a>
-                    </div>
-                  </div>
-                  <div className="mono" style={{ fontSize: 12.5, color: 'var(--text-secondary)', wordBreak: 'break-all' }}>
-                    {d.query}
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="alert-box info">
-              <Search size={17} />
-              <span>Preencha ao menos um campo acima para montar as consultas avançadas de busca aberta.</span>
-            </div>
-          )}
-        </div>
-      )}
-
       {/* ==================== BANKS & VALIDATORS ==================== */}
       {subTab === 'banks' && (
-        <div className="about-grid">
+        <div key="banks" className="about-grid tool-panel-animated">
           <div className="tool-panel">
             <div className="tool-panel-header">
               <div>
-                <h2 className="tool-panel-title">Validador CPF, CNPJ & IMEI</h2>
+                <h2 className="tool-panel-title">Validador CPF, CNPJ &amp; IMEI</h2>
                 <p className="tool-panel-subtitle">
                   Verifica dígito verificador, região fiscal de emissão do CPF e código TAC do IMEI (100% offline).
                 </p>
@@ -1312,6 +1986,18 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                   {cpfCheck.valid && (
                     <div style={{ marginTop: 4 }}>
                       9º dígito — Região Fiscal de emissão: <strong>{cpfCheck.fiscalRegion}</strong>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        style={{ marginLeft: 8 }}
+                        onClick={() => {
+                          setTargetInput(cpfCheck.formatted);
+                          setSubTab('dossie');
+                          void runDossie360(cpfCheck.formatted, '');
+                        }}
+                      >
+                        Abrir no Dossiê 360°
+                      </button>
                     </div>
                   )}
                 </div>

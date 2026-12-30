@@ -41,8 +41,14 @@ function detectSmartAction(raw: string): { tab: OsintSubTab; label: string; valu
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(s)) {
     return { tab: 'ip', label: `Consultar GeoIP para ${s}`, value: s };
   }
+  if (s.includes('@') && s.includes('.') && !s.includes(' ')) {
+    return { tab: 'dossie', label: `Investigar E-mail no Dossiê 360°`, value: s };
+  }
   if (digits.length === 14 && /^[\d./-]+$/.test(s)) {
     return { tab: 'cnpj', label: `Consultar CNPJ ${s} na Receita`, value: digits };
+  }
+  if (digits.length === 11 && /^\d{3}\.\d{3}\.\d{3}-\d{2}$/.test(s)) {
+    return { tab: 'dossie', label: `Investigar CPF no Dossiê 360°`, value: s };
   }
   if (digits.length === 8 && /^[\d-]+$/.test(s)) {
     return { tab: 'cep', label: `Consultar CEP ${s}`, value: digits };
