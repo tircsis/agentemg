@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Investigator MG</string>
+    <string name="offline_title">Sem conexão no momento</string>
+    <string name="offline_desc">O Investigator MG carrega as ferramentas OSINT e contatos sempre atualizados da web. Verifique sua conexão e tente novamente.</string>
+    <string name="retry">Tentar novamente</string>
+</resources>
