@@ -1,4 +1,5 @@
 export const WORKER_URL_STORAGE_KEY = 'investigator_mg_worker_url_v2';
+export const DEFAULT_OSINT_WORKER_URL = 'https://investigator-mg-osint.meubusao-bh.workers.dev';
 
 export function getWorkerUrl(): string {
   try {
@@ -7,7 +8,7 @@ export function getWorkerUrl(): string {
   } catch {
     // ignore
   }
-  const envUrl = (import.meta.env.VITE_OSINT_WORKER_URL as string | undefined) || '';
+  const envUrl = (import.meta.env.VITE_OSINT_WORKER_URL as string | undefined) || DEFAULT_OSINT_WORKER_URL;
   return envUrl.trim().replace(/\/+$/, '');
 }
 

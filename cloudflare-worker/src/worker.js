@@ -184,9 +184,18 @@ async function handleUsernameScan(url) {
       const r = await fetchWithTimeout(`https://api.github.com/users/${u}`, {
         headers: { 'User-Agent': USER_AGENT, Accept: 'application/vnd.github+json' },
       }, 4500);
-      if (r.status !== 200) return { found: false };
-      const d = await r.json();
-      return { found: true, displayName: d.name || d.login, bio: d.bio || d.location || '' };
+      if (r.status === 200) {
+        const d = await r.json();
+        return { found: true, displayName: d.name || d.login, bio: d.bio || d.location || '' };
+      }
+      if (r.status === 403 || r.status === 429) {
+        const page = await fetchWithTimeout(`https://github.com/${u}`, {
+          method: 'HEAD',
+          headers: { 'User-Agent': USER_AGENT },
+        }, 4000);
+        return { found: page.status === 200 };
+      }
+      return { found: false };
     }),
 
     checkPlatform('GitLab', `https://gitlab.com/${u}`, async () => {
@@ -355,29 +364,54 @@ async function handleSubdomains(url) {
     return jsonResponse({ error: 'Informe um domínio válido.' }, 400);
   }
 
+  const set = new Set();
+
+  // 1. HackerTarget hostsearch (fast, clean CSV host,ip)
   try {
     const res = await fetchWithTimeout(
-      `https://crt.sh/?q=%25.${encodeURIComponent(domain)}&output=json`,
-      { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } },
-      9000
+      `https://api.hackertarget.com/hostsearch/?q=${encodeURIComponent(domain)}`,
+      { headers: { 'User-Agent': USER_AGENT } },
+      6500
     );
-    if (!res.ok) return jsonResponse({ error: `crt.sh HTTP ${res.status}` }, 502);
-    const rows = await res.json();
-    const set = new Set();
-    if (Array.isArray(rows)) {
-      for (const row of rows) {
-        const names = String(row.name_value || '').split('\n');
-        for (const n of names) {
-          const clean = n.trim().toLowerCase().replace(/^\*\./, '');
-          if (clean && clean.endsWith(domain)) set.add(clean);
+    if (res.ok) {
+      const text = await res.text();
+      if (!text.startsWith('error') && !text.includes('API count exceeded')) {
+        for (const line of text.split('\n')) {
+          const host = (line.split(',')[0] || '').trim().toLowerCase();
+          if (host && (host === domain || host.endsWith('.' + domain))) {
+            set.add(host);
+          }
         }
       }
     }
-    const subdomains = Array.from(set).sort().slice(0, 100);
-    return jsonResponse({ domain, count: subdomains.length, subdomains });
-  } catch (err) {
-    return jsonResponse({ error: `Erro ao consultar crt.sh: ${err.message}` }, 502);
+  } catch {
+    // fallback below
   }
+
+  // 2. AlienVault OTX passive DNS fallback/enrichment
+  if (set.size < 5) {
+    try {
+      const res = await fetchWithTimeout(
+        `https://otx.alienvault.com/api/v1/indicators/domain/${encodeURIComponent(domain)}/passive_dns`,
+        { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } },
+        7000
+      );
+      if (res.ok) {
+        const data = await res.json();
+        for (const rec of data?.passive_dns || []) {
+          const host = String(rec.hostname || '').trim().toLowerCase();
+          if (host && (host === domain || host.endsWith('.' + domain))) {
+            set.add(host);
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const subdomains = Array.from(set).sort().slice(0, 100);
+  return jsonResponse({ domain, count: subdomains.length, subdomains });
 }
 
 // ==================== 6. MULTI-PROVIDER CNPJ ====================

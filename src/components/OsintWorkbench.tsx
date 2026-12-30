@@ -790,7 +790,13 @@ export const OsintWorkbench: React.FC<OsintWorkbenchProps> = ({ onCopy, external
                             <div className="result-kv">
                               <div className="result-k">Ajuizamento</div>
                               <div className="result-v mono">
-                                {proc.dataAjuizamento ? new Date(proc.dataAjuizamento).toLocaleDateString('pt-BR') : '—'}
+                                {(() => {
+                                  const raw = proc.dataAjuizamento || '';
+                                  if (/^\d{8}/.test(raw)) {
+                                    return `${raw.slice(6, 8)}/${raw.slice(4, 6)}/${raw.slice(0, 4)}`;
+                                  }
+                                  return raw ? new Date(raw).toLocaleDateString('pt-BR') : '—';
+                                })()}
                               </div>
                             </div>
                           </div>
